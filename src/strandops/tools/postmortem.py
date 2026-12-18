@@ -1,14 +1,18 @@
 """Postmortem generator for StrandsOps.
 
-Builds a Markdown incident write-up: timeline, root cause, MTTR, fixes, and follow-ups.
+Builds a Markdown incident write-up: timeline, root cause, MTTD/MTTR,
+remediation actions, AWS SDK / DynamoDB / CloudTrail evidence, and follow-ups.
 """
 from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from typing import Any
 from strands import tool
 from strandops.cloud_backend import cloud
+from strandops.safety_policy import safety_policy
 from strandops.simulator.models import ChaosScenario
+from strandops.simulator.provider import get_cloud_provider
 from strandops.sla import is_sla_breached, max_error_rate_pct, max_p99_latency_ms
 
 
@@ -77,16 +81,143 @@ _DEFAULT_RCA = {
 }
 
 
+def _generate_live_aws_postmortem(
+    provider: Any,
+    incident_title: str,
+    root_cause_summary: str,
+    remediation_summary: str,
+    aws_request_ids: str,
+) -> str:
+    now = datetime.now(timezone.utc)
+    incident = getattr(provider, "active_incident", None)
+    snap = provider.live_telemetry_snapshot()
+
+    title = incident_title.strip() or (incident.title if incident else "Live AWS Festive Order Incident")
+    incident_id = incident.incident_id if incident else f"INC-{now.strftime('%Y%m%d%H%M')}"
+    severity = incident.severity.value if incident else "SEV1"
+    detected_at = incident.detected_at if incident else now
+    resolved_at = incident.resolved_at if (incident and incident.resolved_at) else now
+    mttr_sec = max(0.0, (resolved_at - detected_at).total_seconds())
+    mttr_display = f"{mttr_sec:.1f} seconds" if mttr_sec < 60 else f"{mttr_sec / 60:.1f} minutes"
+
+    ecs = snap.get("ecs") or {}
+    sqs = snap.get("sqs") or {}
+    metrics = snap.get("metrics") or {}
+    orders = snap.get("orders") or {}
+    alarm = snap.get("alarm") or {}
+    policy_audit = safety_policy.get_audit_log()
+
+    actions_list = (
+        incident.remediation_actions_taken
+        if (incident and incident.remediation_actions_taken)
+        else ([remediation_summary] if remediation_summary else ["Bounded ECS remediation applied by StrandsOps"])
+    )
+    rca_text = root_cause_summary.strip() or (
+        incident.root_cause_summary if (incident and incident.root_cause_summary) else
+        "Correlated CloudWatch Alarm, SQS backlog depth, CloudWatch Logs, and ECS task definition state."
+    )
+
+    err_rate = metrics.get("error_rate_pct")
+    p99 = metrics.get("p99_latency_ms")
+    sla_err = max_error_rate_pct()
+    healthy = (
+        snap.get("data_quality") == "fresh"
+        and ecs.get("status") == "ok"
+        and ecs.get("running_count") == ecs.get("desired_count")
+        and (err_rate is not None and err_rate <= sla_err)
+    )
+    proof_status = "VERIFIED HEALTHY" if healthy else f"DEGRADED / {snap.get('data_quality', 'unavailable').upper()}"
+
+    md = f"""# Incident Postmortem: {title}
+**Incident ID:** `{incident_id}` | **Severity:** `{severity}` | **Cluster:** `{provider.ecs_cluster}` | **Service:** `{provider.ecs_service}`
+
+---
+
+## 1. Executive Summary
+On {detected_at.isoformat()[:10]}, CloudWatch alarm `{provider.alarm_name}` triggered autonomous triage for **{provider.ecs_service}**.
+
+* **Mean Time to Detect (MTTD):** CloudWatch Alarm + EventBridge -> SQS (`{provider.alarm_name}`)
+* **Mean Time to Resolve (MTTR):** {mttr_display} (detection to verification)
+* **AWS SDK Request IDs:** `{aws_request_ids or "recorded in CloudTrail UpdateService"}`
+* **CloudTrail Audit:** Query `aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=UpdateService`
+
+---
+
+## 2. Root Cause Analysis (RCA)
+{rca_text}
+
+---
+
+## 3. Remediation & Safety Policy Audit
+"""
+    for idx, act in enumerate(actions_list, 1):
+        md += f"{idx}. {act}\n"
+
+    if policy_audit:
+        md += "\n### Deterministic Safety Policy Decisions\n"
+        for entry in policy_audit[-10:]:
+            md += f"- `{entry['timestamp']}` `{entry['action']}` on `{entry['target']}` -> **{entry['status']}** (`{entry['rule']}`): {entry['reason']}\n"
+
+    md += f"""
+---
+
+## 4. Closed-Loop AWS Verification ({proof_status})
+* **Data Quality:** `{snap.get('data_quality')}`
+* **ECS Service:** `running={ecs.get('running_count')}` / `desired={ecs.get('desired_count')}` | Active Task Definition: `{ecs.get('active_task_definition')}`
+* **SQS Backlog:** `visible={sqs.get('approximate_messages_visible')}` | `in_flight={sqs.get('approximate_messages_not_visible')}` | `DLQ={sqs.get('dlq_count')}`
+* **CloudWatch Metrics (5m):** `processed={metrics.get('orders_processed_5m')}` | `errors={metrics.get('order_errors_5m')}` | `error_rate={err_rate}%` | `p99={p99} ms`
+* **DynamoDB Orders (`{provider.orders_table_name}`):** `completed={orders.get('completed')}` | `pending={orders.get('pending')}` | `failed={orders.get('failed')}` | `delayed_value_inr={orders.get('delayed_value_inr')}`
+* **Alarm State:** `{alarm.get('state')}`
+
+---
+
+## 5. Preventative Action Items
+| Action Item | Type | Owner | Status |
+|---|---|---|---|
+| Enforce pre-deploy schema & canary tax-engine tests before ECS rollout | Preventative | App Team | Planned |
+| Keep CloudWatch backlog + error alarms wired to EventBridge -> StrandsOps | Monitoring | SRE Team | Completed |
+| Retain deterministic worker cap & known-good task definition allowlist | Safety | Platform Team | Completed |
+
+*Report written by StrandsOps at {now.isoformat()}.*
+"""
+    safety_policy.set_last_postmortem(md)
+
+    return json.dumps({
+        "status": "success",
+        "source": "aws-live",
+        "incident_id": incident_id,
+        "markdown_report": md,
+    }, indent=2, default=str)
+
+
 @tool
-def generate_incident_postmortem(incident_title: str = "") -> str:
+def generate_incident_postmortem(
+    incident_title: str = "",
+    root_cause_summary: str = "",
+    remediation_summary: str = "",
+    aws_request_ids: str = "",
+) -> str:
     """Generate a Markdown incident postmortem for engineering leadership.
 
     Call this AFTER recovery has been verified. Summarizes timeline, root cause,
-    MTTR, remediation steps, and follow-up work.
+    MTTR, remediation steps, safety policy checks, and follow-up work.
 
     Args:
         incident_title: Optional custom title for the postmortem report.
+        root_cause_summary: Optional verified root cause summary (used in live AWS mode).
+        remediation_summary: Optional summary of remediation actions taken.
+        aws_request_ids: Optional comma-separated AWS SDK request IDs from remediation.
     """
+    provider = get_cloud_provider()
+    if hasattr(provider, "live_telemetry_snapshot"):
+        return _generate_live_aws_postmortem(
+            provider=provider,
+            incident_title=incident_title,
+            root_cause_summary=root_cause_summary,
+            remediation_summary=remediation_summary,
+            aws_request_ids=aws_request_ids,
+        )
+
     incident = cloud.active_incident
     chaos = cloud.active_chaos
     now = datetime.now(timezone.utc)

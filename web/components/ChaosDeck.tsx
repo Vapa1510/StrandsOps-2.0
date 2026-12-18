@@ -1,9 +1,10 @@
 "use client";
 
 import React from "react";
-import { Flame, Skull, DatabaseZap, ShieldAlert, GitCommit, Play, Sparkles, RefreshCcw } from "lucide-react";
+import { Flame, Skull, DatabaseZap, ShieldAlert, GitCommit, Play, Sparkles, RefreshCcw, Lock } from "lucide-react";
 
 interface ChaosDeckProps {
+  mode: "live" | "simulation";
   onInjectChaos: (scenario: "poison_pill" | "connection_leak" | "circuit_breaker_trip" | "bad_deployment") => void;
   onAutonomousHeal: () => void;
   onReset: () => void;
@@ -12,11 +13,38 @@ interface ChaosDeckProps {
 }
 
 export function ChaosDeck({
+  mode,
   onInjectChaos,
   onAutonomousHeal,
   onReset,
   loading,
 }: ChaosDeckProps) {
+  if (mode === "live") {
+    return (
+      <div id="chaos" className="glass-panel p-5 sm:p-6 scroll-mt-24">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-brand/30 bg-brand/10">
+              <Lock className="w-4 h-4 text-brand-bright" />
+            </div>
+            <div>
+              <h2 className="font-display text-base font-bold text-white tracking-tight">
+                Live AWS chaos controls disabled on public UI
+              </h2>
+              <p className="text-xs text-slate-400">
+                Live traffic surge and faulty deployment scenarios are triggered strictly via
+                operator CLI scripts (`scripts/inject_traffic_surge.py`, `scripts/inject_faulty_deployment.py`).
+              </p>
+            </div>
+          </div>
+          <span className="text-[11px] font-mono px-2.5 py-1 rounded-lg border border-emerald-500/30 bg-emerald-950/30 text-emerald-300 self-start">
+            No public mutations
+          </span>
+        </div>
+      </div>
+    );
+  }
+
   const scenarios = [
     {
       id: "poison_pill" as const,
@@ -69,7 +97,7 @@ export function ChaosDeck({
           </div>
           <div>
             <h2 className="font-display text-lg font-bold text-white tracking-tight">
-              Chaos lab
+              Chaos lab (Simulation)
             </h2>
             <p className="text-xs text-slate-400">Stage a realistic outage, then run triage</p>
           </div>

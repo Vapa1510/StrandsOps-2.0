@@ -2,6 +2,7 @@
 
 from strandops.tools.telemetry import inspect_telemetry
 from strandops.tools.diagnostics import fetch_error_logs, inspect_queue_health
+from strandops.tools.deployment import inspect_deployment_history
 from strandops.tools.safety import analyze_blast_radius
 from strandops.tools.remediation import execute_remediation
 from strandops.tools.verification import verify_system_recovery
@@ -11,6 +12,7 @@ SRE_TOOLS = [
     inspect_telemetry,
     fetch_error_logs,
     inspect_queue_health,
+    inspect_deployment_history,
     analyze_blast_radius,
     execute_remediation,
     verify_system_recovery,

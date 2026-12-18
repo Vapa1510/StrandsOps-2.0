@@ -2,13 +2,87 @@
 
 import React from "react";
 import { ServiceMetrics, SLA_MAX_P99_MS, SLA_MAX_ERROR_RATE } from "@/lib/engine";
+import { LiveDashboardResponse } from "@/lib/api";
 import { Activity } from "lucide-react";
 
 interface TelemetryTableProps {
+  mode: "live" | "simulation";
+  liveData: LiveDashboardResponse | null;
   services: Record<string, ServiceMetrics>;
 }
 
-export function TelemetryTable({ services }: TelemetryTableProps) {
+export function TelemetryTable({ mode, liveData, services }: TelemetryTableProps) {
+  if (mode === "live") {
+    const ecs = liveData?.ecs;
+    const m = liveData?.metrics;
+    const sqs = liveData?.sqs;
+    return (
+      <div className="glass-panel p-5">
+        <div className="flex items-center justify-between mb-4 gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-brand/30 bg-brand/10">
+              <Activity className="w-4 h-4 text-brand-bright" />
+            </div>
+            <h2 className="font-display text-base font-bold text-white tracking-tight">
+              Live AWS telemetry
+            </h2>
+          </div>
+          <span className="text-xs font-mono text-slate-400">
+            Updated: {liveData?.timestamp ? liveData.timestamp.slice(11, 19) + " UTC" : "Unavailable"}
+          </span>
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-brand/10">
+          <table className="w-full text-left font-mono text-xs">
+            <thead>
+              <tr className="border-b border-brand/15 bg-[#071225]/80 text-slate-400 text-[11px] uppercase tracking-wider">
+                <th className="py-2.5 px-3 font-medium">Resource</th>
+                <th className="py-2.5 px-3 font-medium">Data Quality</th>
+                <th className="py-2.5 px-3 font-medium">Processed / Err (5m)</th>
+                <th className="py-2.5 px-3 font-medium">Error %</th>
+                <th className="py-2.5 px-3 font-medium">Max Latency</th>
+                <th className="py-2.5 px-3 font-medium">SQS Visible / DLQ</th>
+                <th className="py-2.5 px-3 font-medium">ECS Tasks</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-brand/10">
+              <tr className="hover:bg-brand/5 transition-colors">
+                <td className="py-3 px-3">
+                  <div className="font-bold text-slate-100 font-sans">
+                    {liveData?.service || "festive-order-worker"}
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    {liveData?.cluster || "strandops-hackathon"}
+                  </div>
+                </td>
+                <td className="py-3 px-3 uppercase">{liveData?.data_quality || "unavailable"}</td>
+                <td className="py-3 px-3 text-slate-200">
+                  {m?.orders_processed_5m ?? "—"} / {m?.order_errors_5m ?? "—"}
+                </td>
+                <td className="py-3 px-3 text-slate-200">
+                  {m?.error_rate_pct !== null && m?.error_rate_pct !== undefined
+                    ? `${m.error_rate_pct.toFixed(2)}%`
+                    : "Unavailable"}
+                </td>
+                <td className="py-3 px-3 text-slate-200">
+                  {m?.p99_latency_ms !== null && m?.p99_latency_ms !== undefined
+                    ? `${m.p99_latency_ms} ms`
+                    : "Unavailable"}
+                </td>
+                <td className="py-3 px-3 text-slate-200">
+                  {sqs?.approximate_messages_visible ?? "—"} / {sqs?.dlq_count ?? "—"}
+                </td>
+                <td className="py-3 px-3 text-slate-200">
+                  {ecs?.running_count ?? "—"}/{ecs?.desired_count ?? "—"}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
   const serviceList = Object.values(services);
 
   return (
@@ -19,7 +93,7 @@ export function TelemetryTable({ services }: TelemetryTableProps) {
             <Activity className="w-4 h-4 text-brand-bright" />
           </div>
           <h2 className="font-display text-base font-bold text-white tracking-tight">
-            Live telemetry
+            Simulated telemetry
           </h2>
         </div>
         <span className="text-xs font-mono text-slate-400">

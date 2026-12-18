@@ -197,7 +197,7 @@ def test_db_connection_starvation_lifecycle():
 
 
 def test_sre_tools_registry():
-    assert len(SRE_TOOLS) == 7
+    assert len(SRE_TOOLS) == 8
     for tool_fn in SRE_TOOLS:
         assert callable(tool_fn)
 
@@ -497,15 +497,16 @@ def test_soak_window_verification_with_window_parameter():
 # =============================================================================
 
 def test_live_aws_provider_structure():
-    """LiveAWSProvider should implement all CloudProvider abstract methods."""
+    """LiveAWSProvider implements all CloudProvider abstract methods without fabricating defaults."""
+    from unittest.mock import MagicMock
     from strandops.simulator.aws_provider import LiveAWSProvider
     from strandops.simulator.provider import CloudProvider
 
-    aws_provider = LiveAWSProvider(region_name="us-east-1")
+    mock_session = MagicMock()
+    mock_session.client.return_value = MagicMock()
+    aws_provider = LiveAWSProvider(region_name="us-east-1", boto_session=mock_session)
     assert isinstance(aws_provider, CloudProvider)
     assert aws_provider.region == "us-east-1"
-    telemetry = aws_provider.get_telemetry("payment-gateway")
-    assert len(telemetry) == 1
-    assert telemetry[0].service_name == "payment-gateway"
-    assert telemetry[0].p99_latency_ms > 0
+    snap = aws_provider.live_telemetry_snapshot("festive-order-worker")
+    assert snap["source"] == "aws-live"
 

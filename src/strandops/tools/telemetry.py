@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 from strands import tool
 from strandops.cloud_backend import cloud, list_known_services
+from strandops.safety_policy import safety_policy
+from strandops.simulator.provider import get_cloud_provider
 from strandops.sla import is_sla_breached, max_error_rate_pct, max_p99_latency_ms
 
 
@@ -19,12 +21,60 @@ def inspect_telemetry(service_name: str = "") -> str:
     consumption. Highlights any metrics exceeding SLA thresholds.
 
     Args:
-        service_name: Optional name of the service to inspect (e.g. 'inventory-worker',
-                      'payment-gateway', 'order-service', 'api-gateway').
+        service_name: Optional name of the service to inspect (e.g. 'festive-order-worker',
+                      'inventory-worker', 'payment-gateway', 'order-service', 'api-gateway').
                       Omit to inspect all services across the topology.
     """
     raw = service_name.strip().lower().replace(" ", "-").replace("_", "-") if service_name else ""
     target = None if raw in ("", "all", "none", "null") else raw
+    provider = get_cloud_provider()
+
+    if hasattr(provider, "live_telemetry_snapshot"):
+        if target and not provider._is_allowlisted_service(target):
+            return json.dumps({
+                "status": "error",
+                "source": "aws-live",
+                "message": f"Service '{service_name}' not found. Available: {list_known_services()}",
+            })
+        snap = provider.live_telemetry_snapshot(target)
+        if snap.get("data_quality") != "unavailable":
+            safety_policy.record_evidence("telemetry")
+        snapshots = provider.get_telemetry(target)
+        telemetry_rows = []
+        for s in snapshots:
+            sla_violation = is_sla_breached(s.error_rate_pct, s.p99_latency_ms)
+            telemetry_rows.append({
+                "service": s.service_name,
+                "status": s.status.value,
+                "sla_breached": sla_violation,
+                "p50_latency_ms": s.p50_latency_ms,
+                "p95_latency_ms": s.p95_latency_ms,
+                "p99_latency_ms": s.p99_latency_ms,
+                "error_rate_pct": f"{s.error_rate_pct:.1f}%",
+                "requests_per_sec": s.requests_per_sec,
+                "memory_usage_mb": f"{s.memory_usage_mb:.1f} MB",
+                "cpu_usage_pct": f"{s.cpu_usage_pct:.1f}%",
+            })
+
+        return json.dumps({
+            "status": "unavailable" if snap.get("data_quality") == "unavailable" else "ok",
+            "source": snap["source"],
+            "timestamp": snap["timestamp"],
+            "data_quality": snap["data_quality"],
+            "reasons": snap["reasons"],
+            "services_inspected": len(telemetry_rows),
+            "sla_thresholds": {
+                "max_error_rate_pct": max_error_rate_pct(),
+                "max_p99_latency_ms": max_p99_latency_ms(),
+            },
+            "telemetry": telemetry_rows,
+            "ecs": snap.get("ecs"),
+            "sqs": snap.get("sqs"),
+            "metrics": snap.get("metrics"),
+            "orders": snap.get("orders"),
+            "alarm": snap.get("alarm"),
+        }, indent=2, default=str)
+
     snapshots = cloud.get_telemetry(target)
 
     if not snapshots:

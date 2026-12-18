@@ -2,9 +2,12 @@
 
 import React from "react";
 import { ServiceMetrics, QueueMetrics, SLA_MAX_P99_MS, SLA_MAX_ERROR_RATE } from "@/lib/engine";
-import { Server, Database, Layers } from "lucide-react";
+import { LiveDashboardResponse } from "@/lib/api";
+import { Server, Database, Layers, Cloud } from "lucide-react";
 
 interface TopologyMapProps {
+  mode: "live" | "simulation";
+  liveData: LiveDashboardResponse | null;
   services: Record<string, ServiceMetrics>;
   queue: QueueMetrics;
   onSelectService?: (serviceName: string) => void;
@@ -12,11 +15,171 @@ interface TopologyMapProps {
 }
 
 export function TopologyMap({
+  mode,
+  liveData,
   services,
   queue,
   onSelectService,
   selectedService,
 }: TopologyMapProps) {
+  if (mode === "live") {
+    const sqsVisible = liveData?.sqs.approximate_messages_visible;
+    const sqsInFlight = liveData?.sqs.approximate_messages_not_visible;
+    const dlqCount = liveData?.sqs.dlq_count;
+    const running = liveData?.ecs.running_count;
+    const desired = liveData?.ecs.desired_count;
+    const alarmState = liveData?.alarm.state ?? "UNAVAILABLE";
+
+    return (
+      <div id="map" className="relative w-full glass-panel p-5 sm:p-6 overflow-hidden scroll-mt-24">
+        <div className="relative flex items-center justify-between mb-6 gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-brand/30 bg-brand/10">
+              <Cloud className="w-4 h-4 text-brand-bright" />
+            </div>
+            <div>
+              <h2 className="font-display text-base font-bold text-white tracking-tight">
+                Live AWS topology ({liveData?.cluster || "strandops-hackathon"})
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                SQS -&gt; ECS Fargate Worker -&gt; DynamoDB &amp; CloudWatch -&gt; EventBridge -&gt; StrandsOps Agent
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-mono text-slate-300">
+            Alarm: <strong className={alarmState === "ALARM" ? "text-rose-400" : "text-emerald-400"}>{alarmState}</strong>
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-xs font-mono">
+          <div className="rounded-2xl border border-brand/25 bg-[#071225]/75 p-4">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-slate-100 font-semibold font-sans flex items-center gap-1.5">
+                <Database className="w-4 h-4 text-brand-bright" />
+                SQS Orders
+              </span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-brand/10 text-brand-soft border border-brand/25">
+                SQS
+              </span>
+            </div>
+            <div className="space-y-1 text-slate-400">
+              <div className="flex justify-between">
+                <span>Queue</span>
+                <span className="text-slate-200">{liveData?.sqs.queue_name ?? "—"}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Visible</span>
+                <span className="text-slate-100 font-bold">
+                  {sqsVisible !== null && sqsVisible !== undefined ? sqsVisible : "Unavailable"}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>In-Flight</span>
+                <span className="text-slate-200">
+                  {sqsInFlight !== null && sqsInFlight !== undefined ? sqsInFlight : "Unavailable"}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>DLQ</span>
+                <span className={dlqCount && dlqCount > 0 ? "text-rose-400 font-bold" : "text-emerald-400"}>
+                  {dlqCount !== null && dlqCount !== undefined ? dlqCount : "Unavailable"}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-brand/25 bg-[#071225]/75 p-4">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-slate-100 font-semibold font-sans flex items-center gap-1.5">
+                <Server className="w-4 h-4 text-brand-bright" />
+                {liveData?.service || "festive-order-worker"}
+              </span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-brand/10 text-brand-soft border border-brand/25">
+                ECS Fargate
+              </span>
+            </div>
+            <div className="space-y-1 text-slate-400">
+              <div className="flex justify-between">
+                <span>Tasks</span>
+                <span className="text-slate-100 font-bold">
+                  {running !== null && running !== undefined ? `${running}/${desired}` : "Unavailable"}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Matches Known-Good</span>
+                <span className="text-slate-200">
+                  {liveData?.ecs.matches_known_good === null || liveData?.ecs.matches_known_good === undefined
+                    ? "—"
+                    : liveData.ecs.matches_known_good
+                    ? "YES"
+                    : "NO"}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Rollout</span>
+                <span className="text-slate-200">
+                  {liveData?.ecs.deployment_in_progress === null || liveData?.ecs.deployment_in_progress === undefined
+                    ? "—"
+                    : liveData.ecs.deployment_in_progress
+                    ? "IN_PROGRESS"
+                    : "COMPLETED"}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-brand/25 bg-[#071225]/75 p-4">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-slate-100 font-semibold font-sans">DynamoDB Orders</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-brand/10 text-brand-soft border border-brand/25">
+                DDB
+              </span>
+            </div>
+            <div className="space-y-1 text-slate-400">
+              <div className="flex justify-between">
+                <span>Completed</span>
+                <span className="text-emerald-300 font-bold">{liveData?.orders?.completed ?? "—"}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Pending</span>
+                <span className="text-amber-300 font-bold">{liveData?.orders?.pending ?? "—"}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Failed</span>
+                <span className="text-rose-300 font-bold">{liveData?.orders?.failed ?? "—"}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-brand/25 bg-[#071225]/75 p-4">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-slate-100 font-semibold font-sans">StrandsOps Agent</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-950/60 text-purple-300 border border-purple-500/30">
+                Bedrock
+              </span>
+            </div>
+            <div className="space-y-1 text-slate-400">
+              <div className="flex justify-between">
+                <span>Heartbeat</span>
+                <span className="text-slate-100 font-bold">{liveData?.agent_heartbeat?.status ?? "Unavailable"}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Active Incident</span>
+                <span className="text-slate-200">{liveData?.agent_heartbeat?.active_incident_id ?? "None"}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Last Beat</span>
+                <span className="text-slate-300">
+                  {liveData?.agent_heartbeat?.timestamp ? liveData.agent_heartbeat.timestamp.slice(11, 19) : "—"}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const getStatusColor = (status: ServiceMetrics["status"]) => {
     switch (status) {
       case "healthy":
@@ -68,7 +231,7 @@ export function TopologyMap({
             <Layers className="w-4 h-4 text-brand-bright" />
           </div>
           <h2 className="font-display text-base font-bold text-white tracking-tight">
-            Service map
+            Service map (Simulation)
           </h2>
         </div>
         <div className="flex items-center gap-3 text-xs text-slate-400">

@@ -154,7 +154,10 @@ def test_fast_triage_novel_incident_escalates_to_tier_two():
     assert res["escalate_to"] == "full_investigation"
 
 
-def test_provider_info_reports_two_tier_configuration():
+def test_provider_info_reports_two_tier_configuration(monkeypatch):
+    monkeypatch.delenv("MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("BEDROCK_MODEL_ID", raising=False)
+    monkeypatch.delenv("BEDROCK_TRIAGE_MODEL_ID", raising=False)
     info = get_provider_info()
     assert "provider" in info
     assert "model_id" in info

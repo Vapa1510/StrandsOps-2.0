@@ -459,13 +459,24 @@ def test_47_live_aws_provider_custom_empty_region():
     assert aws_prov.region == "us-east-1"
 
 
-def test_48_live_aws_provider_fallback_without_credentials():
-    """LiveAWSProvider returns realistic fallback telemetry when AWS keys are absent."""
-    aws_prov = LiveAWSProvider(region_name="us-east-1")
-    telemetry = aws_prov.get_telemetry("payment-gateway")
-    assert len(telemetry) == 1
-    assert telemetry[0].p99_latency_ms == 48.0
-    assert telemetry[0].error_rate_pct == 0.0
+def test_48_live_aws_provider_unconfigured_never_fabricates():
+    """LiveAWSProvider never fabricates fake 48ms/0% healthy telemetry when AWS calls fail."""
+    from unittest.mock import MagicMock
+    from botocore.exceptions import ClientError
+
+    err = ClientError({"Error": {"Code": "AccessDeniedException", "Message": "Denied"}}, "DescribeServices")
+    mock_session = MagicMock()
+    mock_client = MagicMock()
+    mock_client.describe_services.side_effect = err
+    mock_client.get_metric_data.side_effect = err
+    mock_client.get_queue_attributes.side_effect = err
+    mock_session.client.return_value = mock_client
+
+    aws_prov = LiveAWSProvider(region_name="us-east-1", boto_session=mock_session)
+    assert aws_prov.get_telemetry("festive-order-worker") == []
+    snap = aws_prov.live_telemetry_snapshot("festive-order-worker")
+    assert snap["data_quality"] == "unavailable"
+    assert snap["metrics"]["p99_latency_ms"] is None
 
 
 def test_49_cloud_get_logs_negative_limit():

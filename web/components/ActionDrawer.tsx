@@ -1,21 +1,45 @@
 "use client";
 
 import React, { useState } from "react";
-import { Wrench, Play, CheckCircle, XCircle } from "lucide-react";
+import { Wrench, Play, CheckCircle, XCircle, Lock } from "lucide-react";
 import { ServiceMetrics } from "@/lib/engine";
 
 interface ActionDrawerProps {
+  mode: "live" | "simulation";
   services: Record<string, ServiceMetrics>;
-  onExecuteAction: (action: string, target: string) => Promise<any>;
+  onExecuteAction: (action: string, target: string) => Promise<{ success: boolean; message?: string }>;
   loading: boolean;
 }
 
-export function ActionDrawer({ onExecuteAction, loading }: ActionDrawerProps) {
+export function ActionDrawer({ mode, onExecuteAction, loading }: ActionDrawerProps) {
   const [selectedTarget, setSelectedTarget] = useState<string>("order-service");
   const [selectedAction, setSelectedAction] = useState<string>("flush_connection_pool");
   const [actionResult, setActionResult] = useState<{ success: boolean; message: string } | null>(
     null
   );
+
+  if (mode === "live") {
+    return (
+      <div className="glass-panel p-5">
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-brand/30 bg-brand/10">
+              <Lock className="w-4 h-4 text-brand-bright" />
+            </div>
+            <div>
+              <h2 className="font-display text-base font-bold text-white tracking-tight">
+                Operator-only remediation
+              </h2>
+              <p className="text-xs text-slate-400">
+                Public HTTP mutation endpoints are disabled. Autonomous ECS scaling and rollbacks run
+                inside the IAM-scoped ECS agent worker with deterministic safety gates.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const actions = [
     { id: "flush_connection_pool", label: "Flush Connection Pool", target: "order-service" },
@@ -59,7 +83,7 @@ export function ActionDrawer({ onExecuteAction, loading }: ActionDrawerProps) {
           <Wrench className="w-4 h-4 text-amber-400" />
         </div>
         <h2 className="font-display text-base font-bold text-white tracking-tight">
-          Manual runbook
+          Manual runbook (Simulation)
         </h2>
       </div>
 

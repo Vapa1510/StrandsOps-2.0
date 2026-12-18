@@ -1,309 +1,154 @@
-# StrandsOps
+# StrandsOps 2.0
 
-**On-call SRE co-pilot for cloud microservice incidents**
+**AWS-Native Autonomous Reliability Agent for Festive Commerce**
 
-Built with the [Strands Agents SDK](https://strandsagents.com) and Amazon Bedrock for **WeMakeDevs Bharat Builds / First Commit 2026** (Build It — Agents & AI).
+Built with the [Strands Agents SDK](https://strandsagents.com), **Amazon Bedrock**, **Amazon ECS Fargate**, **Amazon SQS + DLQ**, **Amazon DynamoDB**, **Amazon CloudWatch**, **Amazon EventBridge**, and **AWS CDK v2**.
 
-| Resource | URL |
-|----------|-----|
-| **Live demo (primary)** | [https://strandops-sre.vercel.app](https://strandops-sre.vercel.app) |
-| **Vercel production alias** | [https://web-ecru-nu-c1ca1gvzwd.vercel.app](https://web-ecru-nu-c1ca1gvzwd.vercel.app) |
-| **Direct deployment** | [https://web-47u0x0760-vansh-agarwals-projects-8327d86e.vercel.app](https://web-47u0x0760-vansh-agarwals-projects-8327d86e.vercel.app) |
-| **Source** | [github.com/Vapa1510/strandops-sre](https://github.com/Vapa1510/strandops-sre) |
-
-The Vercel deployment is the **Next.js incident desk** (in-browser cluster simulator + triage loop). The **Python agent** (Streamlit / CLI + Bedrock) is the full Strands-powered path for local demos and judging walkthroughs.
+| Surface / Resource | Details |
+|---|---|
+| **Source** | [github.com/Vapa1510/strandops-sre](https://github.com/Vapa1510/strandops-sre) (`hackathon/strandops-v2`) |
+| **Next.js Simulation Demo (v1 baseline)** | [https://strandops-sre.vercel.app](https://strandops-sre.vercel.app) |
+| **Architecture & Security Docs** | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/SECURITY_AND_RELIABILITY.md`](docs/SECURITY_AND_RELIABILITY.md) · [`docs/DEVELOPMENT_RULES.md`](docs/DEVELOPMENT_RULES.md) |
 
 ---
 
-## 1. Problem
+## 1. What StrandsOps 2.0 Does
 
-### 1.1 What breaks at 3 AM
-
-Alerting is fast. Resolution is not.
-
-When checkout fails, an on-call engineer juggles CloudWatch, logs, SQS depth, and deployment history while half-asleep. The expensive part is not “something is wrong” — it is:
-
-1. **Finding the root cause** among correlated symptoms  
-2. **Choosing a safe action** without cascading failure  
-3. **Knowing when it is actually fixed** (not just “restart returned 200”)
-
-Industry MTTR for cloud incidents often lands in the **45–90 minute** range. Most of that time is human investigation under stress, not waiting for infrastructure.
-
-### 1.2 What typical “AI ops” demos get wrong
-
-| Approach | Failure mode |
-|----------|----------------|
-| Chatbot that summarizes logs | Advice only; no bounded action |
-| LLM with raw shell / `os.system` | Unbounded blast radius; unsafe for production narratives |
-| One-shot “fix” scripts | Declares victory before metrics stabilize |
-| Generic RAG over runbooks | No topology, no SLA proof, no soak window |
-
-### 1.3 Design question
-
-> Can we build an on-call helper that investigates like a careful junior SRE: observe → diagnose → check blast radius → apply a **typed** remediation → **soak-verify** recovery → write a postmortem — with AWS (Strands + Bedrock) doing real work in the loop?
-
-That is StrandsOps.
-
----
-
-## 2. Solution approach
-
-### 2.1 Closed-loop incident lifecycle
+During Indian festive commerce flash sales, checkout backlogs and bad deployments stall real customer orders. StrandsOps 2.0 connects a real AWS order-processing pipeline directly to an EventBridge-triggered autonomous SRE agent:
 
 ```
-DETECT → DIAGNOSE → SAFETY (blast radius) → REMEDIATE → VERIFY (soak) → POSTMORTEM
+Order Generator ──▶ SQS (strandops-festive-orders) ──▶ ECS Fargate (festive-order-worker)
+                                                               │
+                                          ┌────────────────────┴───────────────────┐
+                                          ▼                                        ▼
+                                DynamoDB (strandops-orders)           CloudWatch Logs & Metrics
+                                                                                   │
+                                                                                   ▼ (Alarm ALARM)
+                                                                        EventBridge Rule ──▶ SQS (strandops-incidents)
+                                                                                                   │
+                                                                                                   ▼
+                                                                                     ECS Fargate: StrandsOps Agent
+                                                                                     (Bedrock + Strands + Safety Policy)
+                                                                                                   │
+                                                                                                   ▼ (Read-Only HTTP API)
+                                                                                     Next.js Dashboard (Live AWS | Simulation)
 ```
 
-Every mutating step is gated. Recovery is not claimed until live metrics stay within SLA across a soak window.
-
-### 2.2 Problem → mechanism mapping
-
-| Pain | Mechanism in StrandsOps |
-|------|-------------------------|
-| Guessing root cause from noise | Typed tools: `inspect_telemetry`, `fetch_error_logs`, `inspect_queue_health` |
-| Dangerous blind restarts | `analyze_blast_radius` before remediation; auto-remediate only under a dependency limit |
-| Hallucinated shell commands | Bounded primitives only (`quarantine_messages`, `restart_service`, `rollback_config`, `scale_service`, `drain_traffic`, …) |
-| False “resolved” | `verify_system_recovery` with multi-checkpoint soak, memory slope, latency jitter, poison-pill checks |
-| No institutional memory | Playbook cache fingerprints known failure signatures for fast repeat resolution |
-| Leadership needs a write-up | `generate_incident_postmortem` with RCA, MTTR, SLA proof, follow-ups |
-
-### 2.3 Dual surfaces (same product story)
-
-| Surface | Role |
-|---------|------|
-| **Next.js (`web/`)** — Vercel | Interactive chaos lab + topology + triage UI for judges/demo visitors; in-browser engine mirrors Python scenarios |
-| **Python agent** — Streamlit / CLI | Strands Agents SDK + Bedrock (or Ollama/OpenAI); full tool loop against the cloud simulator |
+### Two Canonical Live Failure Scenarios
+1. **Festive Traffic Surge (`scripts/inject_traffic_surge.py`)** — Burst order rate exceeds 1-worker throughput while error rate stays low and the known-good task definition is active. StrandsOps scales `festive-order-worker` within bounded sandbox limits (`[1, MAX_WORKER_COUNT=4]`).
+2. **Faulty Deployment (`scripts/inject_faulty_deployment.py`)** — Rolls out `festive-order-worker-faulty` (`WORKER_FAULT_MODE=faulty`). Workers stay running while logging `FestiveCheckoutTaxEngineError` and failing orders. StrandsOps inspects logs and `inspect_deployment_history`, then rolls back strictly to `KNOWN_GOOD_TASK_DEFINITION_ARN`.
 
 ---
 
-## 3. Architecture
+## 2. Key Guardrails & Reliability Guarantees
 
-### 3.1 High-level
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│  UI: Streamlit / Rich CLI          │  UI: Next.js (Vercel)      │
-│  (Strands agent + Bedrock)         │  (web/lib/engine.ts)       │
-└─────────────────┬──────────────────┴─────────────┬──────────────┘
-                  │                                │
-                  ▼                                ▼
-        ┌──────────────────┐            ┌─────────────────────┐
-        │ create_sre_agent │            │ runAutonomousTriage │
-        │ + SRE_TOOLS      │            │ + executeRemediation│
-        └────────┬─────────┘            └──────────┬──────────┘
-                 │                                 │
-                 ▼                                 ▼
-        ┌──────────────────┐            ┌─────────────────────┐
-        │ CloudInfrastructure│          │ ClusterState        │
-        │ (Python simulator) │          │ (TS simulator)      │
-        └──────────────────┘            └─────────────────────┘
-                 │
-                 │  (provider contract exists for live AWS)
-                 ▼
-        CloudProvider ABC → simulator | aws_provider (partial)
-```
-
-### 3.2 Agent tools (Python)
-
-| Tool | Responsibility |
-|------|----------------|
-| `inspect_telemetry` | P50/P95/P99, error %, RPS, memory; SLA breach flags |
-| `fetch_error_logs` | WARN / ERROR / FATAL only |
-| `inspect_queue_health` | SQS depth, DLQ, poison pill IDs |
-| `analyze_blast_radius` | Dependency risk before mutate |
-| `execute_remediation` | Dispatches via ActionRegistry / plugins |
-| `verify_system_recovery` | Soak checkpoints + stability math |
-| `generate_incident_postmortem` | Markdown RCA + SLA proof |
-
-### 3.3 Shared SLA contract
-
-Thresholds are centralized in `src/strandops/sla.py` (env-backed) and mirrored in the Next engine:
-
-- **Error rate** ≤ `SLA_MAX_ERROR_RATE_PERCENT` (default **1.0%**)
-- **P99 latency** ≤ `SLA_MAX_P99_LATENCY_MS` (default **120 ms**)
-- Queue must have **no remaining poison pills** for healthy verification
-
-### 3.4 Soak verification math
-
-`verify_system_recovery` does not stop at a single green snapshot:
-
-1. **Per-checkpoint SLA** — each service within error / P99 bounds  
-2. **Memory slope** — final memory must stay within **+15%** of first checkpoint  
-3. **Latency jitter** — P99 must not rise more than **+20%** across the window  
-4. **Flapping** — mixed pass/fail or slope/jitter failure caps confidence and fails the soak  
-5. **Confidence** — `passed_checkpoints / num_checks` (capped when unstable)
-
-### 3.5 Chaos scenarios (aligned across Python and Next)
-
-| Scenario | Primary failure | Typical fix |
-|----------|-----------------|-------------|
-| SQS poison pill | Inventory workers crash on bad JSON; backlog ~450, DLQ 18 | Quarantine messages to DLQ |
-| Payment memory / conn leak | Payment gateway P99 ~3450 ms, pool exhaustion | Restart payment-gateway |
-| DB pool starvation | Order-service pool 50/50 | Restart order-service |
-| Bad rate-limit deploy | API gateway 429 storm (5 RPS vs 500) | Rollback config |
+- **No Fabricated Telemetry:** `LiveAWSProvider` (`src/strandops/simulator/aws_provider.py`) and the read-only API (`infra/api/handler.py`) report explicit `data_quality` (`fresh | stale | unavailable`) and `null` on missing metrics.
+- **No Silent Fallback to Simulation:** Live AWS mode never falls back to the in-memory simulator on error.
+- **Deterministic Non-LLM Safety Policy (`src/strandops/safety_policy.py`):** Enforces service/cluster allowlists, `MAX_WORKER_COUNT=4`, `MAX_SCALE_DELTA=3`, `APPROVED_TASK_DEFINITION_ARNS`, fresh diagnostic evidence checks, and active rollout / DynamoDB incident locks outside the LLM.
+- **Prompt-Injection Defense:** Worker logs are stripped of control characters, truncated, and wrapped in `[UNTRUSTED_LOG_DATA]...[/UNTRUSTED_LOG_DATA]`.
+- **Business-Level Recovery Proof (`verify_system_recovery`):** Verifies ECS rollout stability, SQS backlog draining, DynamoDB order reconciliation, and a live synthetic **canary order** reaching `COMPLETED` before closing an incident.
+- **Strictly Read-Only Public HTTP API:** API Gateway + Lambda exposes only `GET /health`, `GET /dashboard`, `GET /incidents`, `GET /incidents/{id}`, and `GET /incidents/{id}/postmortem`.
 
 ---
 
-## 4. Where AWS fits
+## 3. Contribution Table (Previous Submission vs. StrandsOps 2.0)
 
-Judges look for AWS that is **load-bearing**, not decorative.
-
-| Layer | AWS technology | Role in StrandsOps |
-|-------|----------------|--------------------|
-| Agent runtime | **Strands Agents SDK** | Tool schemas, multi-turn execution, system prompt |
-| Reasoning | **Amazon Bedrock** (Claude 3.5 Sonnet / Haiku) | Log correlation, remediation planning |
-| Auth | **IAM** access keys / roles | Bedrock invoke from local/dev |
-| Domain model | **API Gateway, SQS + DLQ, ECS-style services** | Faithful AWS incident semantics in the simulator |
-| Extension path | `get_cloud_provider()` + `cloud_backend` proxy | Tools honor `CLOUD_BACKEND=simulator\|aws` |
-
-Default demo backend is the **in-process simulator** (`CLOUD_BACKEND=simulator`) so the full agent loop is reproducible without provisioning a production cluster. Bedrock still runs against your real AWS account when credentials are set.
-
----
-
-## 5. Tech stack
-
-**Python (agent path)**  
-Python ≥ 3.10 · Strands Agents · boto3 · Pydantic · Rich · python-dotenv · Streamlit / Plotly / pandas · pytest
-
-**Web (Vercel path)**  
-Next.js 14 · React 18 · TypeScript · Tailwind CSS · Lucide
-
-**Models**  
-Bedrock (default) · optional OpenAI / Anthropic direct / Ollama offline
+| Area | Previous submission (v1 baseline) | New submission (StrandsOps 2.0) |
+|---|---|---|
+| **Target Workload** | In-memory Python simulator & browser simulation only | Real festive checkout pipeline (`workload/`): SQS (`strandops-festive-orders`) → ECS Fargate (`festive-order-worker`) → DynamoDB (`strandops-orders`) + CloudWatch EMF metrics |
+| **AWS Telemetry & Actions** | `LiveAWSProvider` returned fabricated healthy defaults on error and stubbed remediation methods returning `"status": "success"` | Real boto3 ECS, SQS, CloudWatch Metrics/Logs/Alarms, and DynamoDB queries with explicit `data_quality` (`fresh` / `stale` / `unavailable`) and `null` on missing metrics; zero silent fallback to simulator |
+| **Autonomous Triggering** | Manual chat / Streamlit / CLI invocation | CloudWatch Alarms (`strandops-order-backlog`, `strandops-order-errors`) → EventBridge Rule (`strandops-backlog-alarm-to-sqs`) → SQS (`strandops-incidents`) → ECS Fargate `strandsops-agent-worker` (`src/strandops/runtime/`) |
+| **Infrastructure as Code** | None (manual / simulated setup) | Complete AWS CDK v2 Python stack (`infra/stack.py`) with public-subnet VPC (zero NAT cost), least-privilege IAM roles, SQS + DLQs, DynamoDB tables + GSIs, ECS services, and API Gateway + Lambda |
+| **Safety & Prompt-Injection Defense** | Basic blast-radius tool check in simulator | Deterministic non-LLM `LiveSafetyPolicy` (`src/strandops/safety_policy.py`) enforcing allowlists, `MAX_WORKER_COUNT=4`, `APPROVED_TASK_DEFINITION_ARNS`, fresh evidence checks, DynamoDB locks, and `[UNTRUSTED_LOG_DATA]` framing |
+| **Recovery Verification** | Metric polling in simulator | Multi-checkpoint `verify_system_recovery` verifying ECS rollout stability, SQS drain trend, DynamoDB order reconciliation, and a live synthetic **canary order** reaching `COMPLETED` |
+| **Dashboard & Hosting** | Local-only Next.js simulator UI (`web/lib/engine.ts`) | Dual-mode **Live AWS \| Simulation** Next.js dashboard (`web/`) with `BusinessImpactPanel`, read-only Lambda backend (`infra/api/handler.py`), and `amplify.yml`; simulator mode preserved intact |
+| **Credentials, Scripts & Docs** | Hardcoded demo account ID fallback | Standard IAM / STS / SSO boto3 chain (`agent.py`), `scripts/` (`aws_preflight.py`, chaos injectors, `reset_demo.py`, `run_benchmark.py`), `docs/ARCHITECTURE.md`, `docs/SECURITY_AND_RELIABILITY.md` |
 
 ---
 
-## 6. Repository layout
+## 4. Engineering Ownership Table
+
+| AWS provides (Managed Primitives) | Your team develops (StrandsOps 2.0 Engineering) |
+|---|---|
+| **Amazon ECS Fargate** container runtime & task scheduling | Festive order worker (`workload/worker.py`) with idempotent conditional DynamoDB writes, visibility extension, and fault injection mode + Agent container (`Dockerfile.agent`) |
+| **Amazon SQS + DLQ** durable message queueing & redrive | Order producer (`workload/order_generator.py`), agent SQS poll loop + heartbeat visibility extender (`src/strandops/runtime/incident_worker.py`) |
+| **Amazon DynamoDB** serverless tables & GSIs | Order lifecycle schema (`strandops-orders`), incident state machine, conditional distributed locks, EventBridge idempotency keys, and postmortem persistence (`IncidentStore`) |
+| **Amazon CloudWatch & EventBridge** alarms, log storage, and event routing | Structured JSON / EMF logging, alarm threshold & EventBridge pattern design (`infra/stack.py`), and `LiveAWSProvider` metric/log extraction (`aws_provider.py`) |
+| **Amazon Bedrock & Strands Agents SDK** foundation model inference & agent loop | SRE system prompt, 8 typed operational `@tool` primitives (including `inspect_deployment_history`), prompt-injection sanitization, and deterministic `LiveSafetyPolicy` |
+| **Amazon API Gateway HTTP API & AWS Lambda** serverless HTTPS ingress | Strictly read-only GET API (`infra/api/handler.py`), CORS/throttling config, and Next.js **Live AWS \| Simulation** dashboard (`web/`) |
+| **AWS CDK v2 & IAM / STS** CloudFormation provisioning & identity federation | Full CDK stack (`infra/stack.py`), least-privilege IAM scoping, operator preflight/chaos/reset/benchmark scripts (`scripts/`), and automated mocked-AWS + simulator test suite (`tests/`) |
+
+---
+
+## 5. Verification & Deployment Status
+
+| Check / Milestone | Status | Notes |
+|---|---|---|
+| **Python Automated Test Suite (`pytest tests/ -v`)** | Verified locally | All 216 unit, integration, safety, adversarial, runtime, and read-only API tests pass (mocked boto3 + in-memory simulator) |
+| **Next.js TypeScript & Production Build** | Verified locally | `npx tsc --noEmit` and `npm run build` succeed cleanly (`eslint` is not bundled in `web/package.json`) |
+| **CDK Stack Definition (`infra/stack.py`)** | Validated structurally | AST/token validation passes in tests; `cdk synth` requires `aws-cdk-lib` / `cdk` CLI in operator environment |
+| **Live AWS Deployment (`cdk deploy`)** | **Pending operator approval** | Not yet provisioned to a live AWS account from this workspace |
+| **Live CloudTrail `UpdateService` & DynamoDB Proof** | **Pending live deployment** | Generated after operator runs `cdk deploy` and `scripts/inject_*.py` |
+| **Live AWS MTTR Benchmarks (`run_benchmark.py --live`)** | **Pending live execution** | Local policy-comparison matrix is implemented; live MTTR measurements require deployed AWS stack |
+
+---
+
+## 6. Repository Layout
 
 ```
 strandops-sre/
-├── pyproject.toml
-├── .env.example
-├── DEMO.md                      # Video walkthrough script
-├── web/                         # Next.js desk (deployed on Vercel)
-│   ├── app/                     # Pages + API routes
-│   ├── components/              # Hero, chaos, map, console, telemetry
-│   └── lib/engine.ts            # In-browser simulator + triage
+├── docs/
+│   ├── BASELINE_AUDIT.md
+│   ├── IMPLEMENTATION_PLAN.md
+│   ├── DEVELOPMENT_RULES.md
+│   ├── ARCHITECTURE.md
+│   └── SECURITY_AND_RELIABILITY.md
+├── workload/                    # Festive SQS -> DynamoDB ECS worker + order generator + Dockerfile
+├── infra/                       # AWS CDK v2 Python stack + read-only API Lambda (`infra/api/handler.py`)
+├── scripts/                     # Preflight, traffic surge, faulty deploy, trigger, reset, benchmark
 ├── src/strandops/
-│   ├── agent.py                 # System prompt, Bedrock wiring, create_sre_agent()
-│   ├── sla.py                   # Shared SLA helpers
-│   ├── cache.py                 # Playbook fingerprint cache
-│   ├── cli.py                   # Terminal REPL
-│   ├── web.py                   # Streamlit incident desk
-│   ├── plugins/                 # Typed remediation plugins + registry
-│   ├── simulator/
-│   │   ├── cloud.py             # Chaos engine + metrics
-│   │   ├── models.py
-│   │   ├── provider.py          # CloudProvider ABC
-│   │   └── aws_provider.py      # Live AWS adapter (partial)
-│   └── tools/                   # Strands @tool primitives
-└── tests/                       # ~193 automated tests
+│   ├── agent.py                 # System prompt, IAM/STS/SSO Bedrock wiring, create_sre_agent()
+│   ├── safety_policy.py         # Deterministic non-LLM safety policy engine
+│   ├── runtime/                 # DynamoDB incident store & ECS SQS incident_worker.py
+│   ├── simulator/               # CloudProvider ABC, CloudInfrastructure simulator, LiveAWSProvider
+│   └── tools/                   # 8 Strands @tool primitives (including inspect_deployment_history)
+├── web/                         # Next.js 14 dashboard (Live AWS | Simulation toggle + Business Impact)
+├── Dockerfile.agent             # ECS Fargate container image for autonomous agent worker
+├── amplify.yml                  # AWS Amplify monorepo build spec (appRoot: web)
+└── tests/                       # Comprehensive unit & integration test suite
 ```
 
 ---
 
-## 7. Quick start
+## 7. Quick Start & Local Verification
 
-### 7.1 Python agent (Streamlit / CLI)
-
+### Python Suite & Preflight
 ```bash
-git clone https://github.com/Vapa1510/strandops-sre.git
-cd strandops-sre
-
 python -m venv .venv
-# Windows: .venv\Scripts\activate
-# macOS/Linux: source .venv/bin/activate
-
+.venv\Scripts\activate
 pip install -e ".[web,dev]"
 cp .env.example .env
+
+# Run full automated test suite (mocked AWS + simulator regression)
+python -m pytest tests/ -v
+
+# Validate local tools, STS identity, and optional Bedrock Converse / Strands round-trip
+python scripts/aws_preflight.py
 ```
 
-Configure `.env` for Bedrock:
-
-```env
-MODEL_PROVIDER=bedrock
-AWS_REGION=us-east-1
-AWS_ACCESS_KEY_ID=...
-AWS_SECRET_ACCESS_KEY=...
-BEDROCK_MODEL_ID=us.anthropic.claude-3-5-sonnet-20240620-v1:0
-CLOUD_BACKEND=simulator
-```
-
-Enable Claude model access in the Bedrock console for that region, then:
-
-```bash
-streamlit run src/strandops/web.py    # http://localhost:8501
-# or
-python -m strandops.cli
-# or
-strandops
-```
-
-Offline alternative: set `MODEL_PROVIDER=ollama` and run a local model.
-
-### 7.2 Next.js desk (local)
-
+### Next.js Dashboard
 ```bash
 cd web
 npm install
+npx tsc --noEmit
+npm run build
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). No AWS keys required for this surface.
-
-### 7.3 Live web demo
-
-- Primary: [https://strandops-sre.vercel.app](https://strandops-sre.vercel.app)
-
-### 7.4 Tests
-
+### CDK Synthesis (No Cloud Mutations)
 ```bash
-python -m pytest tests/ -v
+cd infra
+pip install -r requirements.txt
+cdk synth
 ```
-
----
-
-## 8. Flagship demo (≤ 2 minutes)
-
-Scripted detail: see [`DEMO.md`](DEMO.md).
-
-1. **Stage outage** — SQS poison pill (Streamlit sidebar or Vercel chaos lab).  
-2. **Observe** — inventory-worker error ~84.5%, backlog ~450, DLQ activity.  
-3. **Run triage** — agent/tools inspect telemetry & logs, check blast radius, quarantine pills.  
-4. **Verify** — error ≤ 1%, P99 healthy, no poison pills.  
-5. **Postmortem** — open the generated Markdown (RCA, MTTR, SLA proof, follow-ups).
-
----
-
-## 9. Safety & guardrails
-
-- Remediations are **enumerated**; no arbitrary code execution.  
-- **Blast-radius** evaluation before mutate; `AUTO_REMEDIATE_BLAST_LIMIT` (default 2) bounds auto-approve.  
-- **Scale** deltas clamped via `MAX_SCALE_DELTA`.  
-- Verification refuses to close incidents that still flap or leak memory.  
-- Secrets stay in `.env` (never commit real keys).
-
----
-
-## 10. Hackathon criteria alignment
-
-| Criterion | How StrandsOps addresses it |
-|-----------|-----------------------------|
-| **Idea & impact** | Shrinks MTTR for realistic AWS-shaped outages with a safe agent loop |
-| **Built on AWS** | Strands SDK + Bedrock + IAM; domain model of API Gateway / SQS / DLQ / service fleets |
-| **Learning** | Documented failure modes (mutating quarantine list; false victory without soak; tool-boundary discipline) |
-| **Execution** | Working end-to-end demos (Vercel + local Streamlit), ~193 tests, reproducible chaos → heal path |
-
----
-
-## 11. Known limitations (honest scope)
-
-- **Chaos lab** requires `CLOUD_BACKEND=simulator` (default). With `CLOUD_BACKEND=aws`, tools route through `LiveAWSProvider` (CloudWatch / ECS / SQS), but scenario injection is not available.
-- The **Vercel / Next.js** desk is an in-browser simulator for demos; the full **Strands + Bedrock** loop runs via Streamlit / CLI locally.
-- Set `AWS_ACCOUNT_ID` (Python) and `NEXT_PUBLIC_AWS_ACCOUNT_ID` (web) so UI badges match your account instead of the demo default.
-
----
-
-## 12. License & acknowledgements
-
-MIT. Built for **WeMakeDevs Bharat Builds / First Commit 2026**. Thanks to the AWS open-source team for the **Strands Agents SDK** and to Amazon Bedrock for the model layer.
+*(Deployment to live AWS requires explicit operator review of `cdk diff` and approval before running `cdk deploy`.)*
