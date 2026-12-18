@@ -186,7 +186,7 @@ class OrderWorker:
             self.table.update_item(
                 Key={"order_id": order_id},
                 UpdateExpression=(
-                    "SET #st = if_not_exists(#st, :failed), updated_at = :now, "
+                    "SET #st = :failed, updated_at = :now, "
                     "last_error_type = :etype, last_error_message = :emsg, "
                     "worker_revision = :rev "
                     "ADD error_attempts :one"
@@ -258,7 +258,8 @@ class OrderWorker:
                 sqs_message_id=message_id,
                 worker_id=self.worker_id,
             )
-            self._publish_metrics(processed=1, errors=0, latency_ms=latency_ms)
+            processed_count = 1 if outcome == "COMPLETED" else 0
+            self._publish_metrics(processed=processed_count, errors=0, latency_ms=latency_ms)
             return True
 
         except Exception as exc:

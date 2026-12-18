@@ -55,10 +55,29 @@ def main() -> int:
         taskDefinition=args.known_good_task_def,
         desiredCount=1,
     )
+    deadline_ecs = time.monotonic() + args.timeout
+    ecs_stable = False
+    while time.monotonic() <= deadline_ecs:
+        desc = ecs.describe_services(cluster=args.cluster, services=[args.service])
+        svcs = desc.get("services", [])
+        if svcs:
+            s = svcs[0]
+            deps = s.get("deployments", [])
+            if (
+                s.get("taskDefinition") == args.known_good_task_def
+                and len(deps) == 1
+                and deps[0].get("rolloutState") == "COMPLETED"
+                and s.get("runningCount") == s.get("desiredCount") == 1
+            ):
+                ecs_stable = True
+                break
+        time.sleep(5)
+
     out = {
         "ecs_reset_request_id": upd.get("ResponseMetadata", {}).get("RequestId"),
         "task_definition": args.known_good_task_def,
         "desired_count": 1,
+        "ecs_stabilized": ecs_stable,
     }
 
     if args.queue_url:

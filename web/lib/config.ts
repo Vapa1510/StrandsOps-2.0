@@ -21,7 +21,7 @@ export const APP_CONFIG = {
   awsRegion: process.env.NEXT_PUBLIC_AWS_REGION || "us-east-1",
   apiBaseUrl: (process.env.NEXT_PUBLIC_API_BASE_URL || "").replace(/\/+$/, ""),
   bedrockModelLabel:
-    process.env.NEXT_PUBLIC_BEDROCK_MODEL_LABEL || "Amazon Bedrock · Claude 3.5 Sonnet",
+    process.env.NEXT_PUBLIC_BEDROCK_MODEL_LABEL || "Amazon Bedrock · Claude Sonnet 4.6",
   modeLabel: "StrandsOps 2.0",
   modeHint: "Live AWS read-only telemetry + interactive browser simulation",
 } as const;

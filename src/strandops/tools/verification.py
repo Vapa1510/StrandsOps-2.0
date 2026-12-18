@@ -15,12 +15,25 @@ import time
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from strands import tool
 from strandops.cloud_backend import cloud
+from strandops.safety_policy import safety_policy
 from strandops.simulator.provider import get_cloud_provider
 from strandops.sla import is_sla_breached, max_error_rate_pct, max_p99_latency_ms
+
+
+def _parse_iso_utc(raw: Any) -> Optional[datetime]:
+    if not raw:
+        return None
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
 
 
 def _run_live_canary_order(provider: Any, timeout_seconds: int = 45) -> Dict[str, Any]:
@@ -122,34 +135,73 @@ def _verify_live_aws(
     soak_checks: int,
     soak_window_seconds: int,
     verify_canary: bool,
+    run_id: str = "",
 ) -> str:
     raw = service_name.strip().lower().replace(" ", "-").replace("_", "-") if service_name else ""
     target = None if raw in ("", "all", "none", "null", "*") else raw
     if target and not provider._is_allowlisted_service(target):
-        return json.dumps({
+        err_payload = {
+            "source": "aws-live",
             "all_recovered": False,
             "all_systems_recovered": False,
             "stability": "ERROR",
             "stability_confidence": "0.0%",
             "verification_checkpoints": 0,
             "checkpoints_passed": 0,
-            "checkpoints_failed": soak_checks,
+            "checkpoints_failed": max(3, int(soak_checks or 3)),
+            "distinct_metric_observations": 0,
             "checkpoint_details": [],
             "queue_healthy": False,
+            "canary_verification": {"executed": False, "passed": False, "reason": "Target not allowlisted"},
+            "orders_reconciliation": {"reconciled": False},
             "verdict": f"Cannot verify recovery - service '{service_name}' is not allowlisted.",
-        }, indent=2)
+        }
+        safety_policy.record_verification_result(err_payload)
+        return json.dumps(err_payload, indent=2)
 
-    default_checks = int(os.getenv("VERIFICATION_CHECKPOINTS", "3"))
-    num_checks = max(1, min(int(soak_checks or default_checks), 5))
-    sla_err = max_error_rate_pct()
-    if soak_window_seconds > 0:
-        delay = min(float(soak_window_seconds) / max(num_checks - 1, 1), 30.0)
+    min_required_checks = max(3, int(os.getenv("VERIFICATION_CHECKPOINTS", "3")))
+    if isinstance(soak_checks, bool):
+        requested_checks = min_required_checks
     else:
-        delay = float(os.getenv("VERIFICATION_INTERVAL_SECONDS", "15"))
+        try:
+            requested_checks = int(soak_checks) if soak_checks is not None else min_required_checks
+        except (TypeError, ValueError):
+            requested_checks = min_required_checks
+    num_checks = max(min_required_checks, min(max(requested_checks, min_required_checks), 5))
+    sla_err = max_error_rate_pct()
+    configured_interval = float(os.getenv("VERIFICATION_INTERVAL_SECONDS", "35"))
+    if soak_window_seconds > 0:
+        requested_delay = float(soak_window_seconds) / max(num_checks - 1, 1)
+        delay = max(configured_interval, min(requested_delay, 30.0))
+    else:
+        delay = configured_interval
+
+    remediation_at = safety_policy.get_last_remediation_at()
+    intended_td = (
+        safety_policy.get_intended_task_definition()
+        or os.getenv("KNOWN_GOOD_TASK_DEFINITION_ARN", "").strip()
+        or None
+    )
+    intended_desired = safety_policy.get_intended_desired_count()
+    if remediation_at is not None and hasattr(provider, "wait_for_service_stable"):
+        stabilize_timeout = float(os.getenv("ECS_STABILIZE_TIMEOUT_SECONDS", "120"))
+        if configured_interval == 0.0 and "ECS_STABILIZE_TIMEOUT_SECONDS" not in os.environ:
+            stabilize_timeout = 0.0
+        provider.wait_for_service_stable(
+            target,
+            expected_task_definition=intended_td,
+            expected_desired_count=intended_desired,
+            timeout_seconds=stabilize_timeout,
+        )
 
     checkpoint_results: List[Dict[str, Any]] = []
     visible_history: List[int] = []
+    distinct_metric_timestamps: List[str] = []
     last_snap: Dict[str, Any] = {}
+    freshness_sec = min(
+        float(os.getenv("EVIDENCE_FRESHNESS_SECONDS", "300")),
+        float(os.getenv("METRIC_FRESHNESS_SECONDS", "120")),
+    )
 
     for idx in range(num_checks):
         if idx > 0 and delay > 0:
@@ -171,16 +223,19 @@ def _verify_live_aws(
             running = int(ecs_info.get("running_count") or 0)
             deployments = ecs_info.get("deployments") or []
             primary_rollout = deployments[0].get("rollout_state") if deployments else None
+            primary_td = deployments[0].get("task_definition") if deployments else None
             if running != desired or running < 1:
                 reasons.append(f"ECS tasks not stabilized (running={running}, desired={desired})")
             if ecs_info.get("deployment_in_progress") or len(deployments) != 1 or primary_rollout != "COMPLETED":
                 reasons.append(f"ECS deployment not completed (deployments={len(deployments)}, rollout_state={primary_rollout})")
-            known_good = os.getenv("KNOWN_GOOD_TASK_DEFINITION_ARN", "").strip()
-            if known_good and ecs_info.get("active_task_definition") != known_good:
-                reasons.append(
-                    f"Active task definition {ecs_info.get('active_task_definition')} does not match "
-                    f"KNOWN_GOOD_TASK_DEFINITION_ARN ({known_good})"
-                )
+            if ecs_info.get("all_running_tasks_match_active") is False:
+                reasons.append("ECS still has running tasks on an outdated task definition revision")
+            if intended_td:
+                if ecs_info.get("active_task_definition") != intended_td or (primary_td and primary_td != intended_td):
+                    reasons.append(
+                        f"Active task definition {ecs_info.get('active_task_definition')} does not match "
+                        f"intended revision ({intended_td})"
+                    )
 
         metrics = snap.get("metrics") or {}
         err_pct = metrics.get("error_rate_pct")
@@ -188,6 +243,19 @@ def _verify_live_aws(
             reasons.append("CloudWatch error rate metric is unavailable (null)")
         elif err_pct > sla_err:
             reasons.append(f"Error rate {err_pct}% exceeds SLA <= {sla_err}%")
+
+        app_ts_raw = metrics.get("app_metric_timestamp") or metrics.get("metric_timestamp")
+        app_ts = _parse_iso_utc(app_ts_raw)
+        if app_ts is None:
+            reasons.append("No CloudWatch order processing metric timestamp available")
+        else:
+            age_sec = (datetime.now(timezone.utc) - app_ts).total_seconds()
+            if age_sec > freshness_sec:
+                reasons.append(f"Order metric timestamp {app_ts.isoformat()} is stale ({int(age_sec)}s old)")
+            elif remediation_at is not None and app_ts <= remediation_at:
+                reasons.append(
+                    f"Metric observation {app_ts.isoformat()} does not postdate remediation at {remediation_at.isoformat()}"
+                )
 
         sqs_info = snap.get("sqs") or {}
         visible = sqs_info.get("approximate_messages_visible")
@@ -200,10 +268,16 @@ def _verify_live_aws(
                 reasons.append(f"SQS backlog grew ({visible_history[-2]} -> {visible}) instead of draining")
 
         healthy = len(reasons) == 0
+        if healthy and app_ts is not None:
+            ts_key = app_ts.isoformat()
+            if ts_key not in distinct_metric_timestamps:
+                distinct_metric_timestamps.append(ts_key)
+
         checkpoint_results.append({
             "checkpoint": idx + 1,
             "healthy": healthy,
             "data_quality": data_quality,
+            "metric_timestamp": app_ts.isoformat() if app_ts else None,
             "ecs_running": ecs_info.get("running_count"),
             "ecs_desired": ecs_info.get("desired_count"),
             "sqs_visible": visible,
@@ -214,6 +288,8 @@ def _verify_live_aws(
 
     passed_count = sum(1 for c in checkpoint_results if c["healthy"])
     failed_count = num_checks - passed_count
+    min_distinct = min(num_checks, max(2, int(os.getenv("MIN_DISTINCT_METRIC_OBSERVATIONS", "2"))))
+    distinct_ok = len(distinct_metric_timestamps) >= min_distinct
 
     queue_draining = False
     if visible_history:
@@ -223,18 +299,41 @@ def _verify_live_aws(
             queue_draining = True
 
     canary_result: Dict[str, Any]
-    if verify_canary and passed_count == num_checks:
+    if verify_canary is not True:
+        canary_result = {
+            "executed": False,
+            "passed": False,
+            "skipped": True,
+            "reason": "Live canary verification is mandatory and cannot be skipped by caller.",
+        }
+    elif passed_count == num_checks and distinct_ok:
         canary_timeout = int(os.getenv("CANARY_TIMEOUT_SECONDS", "45"))
         canary_result = _run_live_canary_order(provider, timeout_seconds=canary_timeout)
-    elif not verify_canary:
-        canary_result = {"executed": False, "passed": True, "reason": "Canary skipped by caller"}
     else:
-        canary_result = {"executed": False, "passed": False, "reason": "Skipped because infrastructure soak checkpoints failed"}
+        canary_result = {
+            "executed": False,
+            "passed": False,
+            "reason": "Skipped because infrastructure soak checkpoints or distinct post-remediation observations failed.",
+        }
+
+    target_runs = ([run_id] if run_id else []) or safety_policy.get_active_run_ids()
+    if hasattr(provider, "reconcile_orders"):
+        orders_summary = provider.reconcile_orders(run_ids=target_runs)
+    else:
+        orders_summary = last_snap.get("orders") or {"reconciled": False}
+    orders_reconciled = bool(isinstance(orders_summary, dict) and orders_summary.get("reconciled"))
+
+    dlq_final = (last_snap.get("sqs") or {}).get("dlq_count")
+    dlq_clear = dlq_final in (0, None)
 
     all_recovered = (
         passed_count == num_checks
+        and distinct_ok
         and queue_draining
+        and bool(canary_result.get("executed"))
         and bool(canary_result.get("passed"))
+        and orders_reconciled
+        and dlq_clear
     )
 
     if last_snap.get("data_quality") == "unavailable" and passed_count == 0:
@@ -250,21 +349,22 @@ def _verify_live_aws(
     if not all_recovered and confidence > 50.0:
         confidence = 50.0
 
-    orders_summary = last_snap.get("orders")
-    dlq_final = (last_snap.get("sqs") or {}).get("dlq_count")
     if all_recovered:
         verdict = (
-            f"SUCCESS: ECS service stabilized on approved revision, SQS backlog drained "
-            f"({visible_history[0]} -> {visible_history[-1]}), error rate <= {sla_err}%, "
-            f"and live canary order {canary_result.get('order_id', '')} completed."
+            f"SUCCESS: ECS service stabilized on approved revision, {len(distinct_metric_timestamps)} distinct "
+            f"post-remediation metric observations passed SLA <= {sla_err}%, SQS backlog drained "
+            f"({visible_history[0]} -> {visible_history[-1]}), orders reconciled, and live canary order "
+            f"{canary_result.get('order_id', '')} completed."
         )
     else:
         verdict = (
             f"{stability}: Recovery incomplete ({passed_count}/{num_checks} checkpoints passed, "
-            f"queue_draining={queue_draining}, canary_passed={canary_result.get('passed')})."
+            f"distinct_observations={len(distinct_metric_timestamps)}/{min_distinct}, "
+            f"queue_draining={queue_draining}, orders_reconciled={orders_reconciled}, "
+            f"dlq_count={dlq_final}, canary_passed={canary_result.get('passed')})."
         )
 
-    return json.dumps({
+    payload = {
         "source": "aws-live",
         "all_recovered": all_recovered,
         "all_systems_recovered": all_recovered,
@@ -273,35 +373,42 @@ def _verify_live_aws(
         "verification_checkpoints": num_checks,
         "checkpoints_passed": passed_count,
         "checkpoints_failed": failed_count,
+        "distinct_metric_observations": len(distinct_metric_timestamps),
+        "min_distinct_observations_required": min_distinct,
         "queue_draining": queue_draining,
-        "queue_healthy": queue_draining and (dlq_final in (0, None)),
+        "queue_healthy": queue_draining and dlq_clear,
         "dlq_unrecovered_count": dlq_final,
         "orders_reconciliation": orders_summary,
         "canary_verification": canary_result,
         "checkpoint_details": checkpoint_results,
         "verdict": verdict,
-    }, indent=2, default=str)
+    }
+    safety_policy.record_verification_result(payload)
+    return json.dumps(payload, indent=2, default=str)
 
 
 @tool
 def verify_system_recovery(
     service_name: str = "",
-    soak_checks: int = 1,
+    soak_checks: int = 3,
     soak_window_seconds: int = 0,
     verify_canary: bool = True,
+    run_id: str = "",
 ) -> str:
     """Verify whether cloud infrastructure has recovered to healthy SLA baselines.
 
     Call this AFTER remediation.
     - Simulator mode: verifies error rate, P99, memory slope, latency jitter, and poison pills.
-    - Live AWS mode: verifies fresh telemetry, ECS deployment stability & active revision,
-      SQS backlog draining, DynamoDB order reconciliation, and a live synthetic canary order.
+    - Live AWS mode: verifies distinct fresh post-remediation metrics, ECS deployment stability &
+      intended revision, SQS backlog draining, run-scoped DynamoDB order reconciliation, and a
+      mandatory live synthetic canary order.
 
     Args:
         service_name: Optional specific service to verify. Omit to verify all services.
-        soak_checks: Number of verification checkpoints (1-5). Use soak_checks=3 for incidents.
+        soak_checks: Number of verification checkpoints (3-5 in live AWS mode; 1-5 in simulator).
         soak_window_seconds: Total soak window duration in seconds (optional).
-        verify_canary: In live AWS mode, submit and verify a synthetic canary order (default True).
+        verify_canary: Mandatory True in live AWS mode; False is rejected in live AWS mode.
+        run_id: Optional festive order run_id to scope DynamoDB order reconciliation.
     """
     provider = get_cloud_provider()
     if hasattr(provider, "live_telemetry_snapshot"):
@@ -311,6 +418,7 @@ def verify_system_recovery(
             soak_checks=soak_checks,
             soak_window_seconds=soak_window_seconds,
             verify_canary=verify_canary,
+            run_id=run_id,
         )
 
     raw = service_name.strip().lower().replace(" ", "-").replace("_", "-") if service_name else ""

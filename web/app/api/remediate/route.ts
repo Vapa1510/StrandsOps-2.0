@@ -14,7 +14,7 @@ export async function POST(req: Request) {
 
     const result = executeRemediation(action, target);
     return NextResponse.json(result);
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }

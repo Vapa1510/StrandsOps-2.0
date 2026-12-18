@@ -29,7 +29,11 @@ export interface LiveMetricsStatus {
   orders_processed_5m: number | null;
   order_errors_5m: number | null;
   error_rate_pct: number | null;
+  p50_latency_ms?: number | null;
+  p95_latency_ms?: number | null;
   p99_latency_ms: number | null;
+  latency_avg_ms?: number | null;
+  latency_max_ms?: number | null;
   metric_timestamp: string | null;
   fresh: boolean;
 }

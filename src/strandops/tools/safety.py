@@ -63,13 +63,13 @@ def analyze_blast_radius(proposed_action: str, target_service: str) -> str:
                 rationale.append(
                     f"Rolling back {target} reverts ECS task definition strictly to allowlisted known-good revision."
                 )
-        elif "restart" in action:
-            risk_level = "MEDIUM"
-            rationale.append(f"Force new deployment on {target} replaces tasks gracefully via ECS rolling update.")
-        elif any(k in action for k in ("quarantine", "drain", "flush", "cache", "circuit", "breaker", "reroute", "shift")):
+        elif any(k in action for k in ("restart", "reboot", "quarantine", "drain", "flush", "cache", "circuit", "breaker", "reroute", "shift")):
             risk_level = "HIGH"
             safe_to_proceed = False
-            rationale.append(f"UNSUPPORTED IN LIVE SANDBOX: '{proposed_action}' is disabled in live AWS mode; escalate to operator.")
+            rationale.append(
+                f"UNSUPPORTED IN LIVE SANDBOX: '{proposed_action}' is disabled in live AWS mode "
+                "(only scaling and rollback are permitted); escalate to operator."
+            )
         else:
             risk_level = "HIGH"
             safe_to_proceed = False

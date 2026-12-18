@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import boto3
 from botocore.config import Config
@@ -25,22 +26,81 @@ from strandops.safety_policy import safety_policy
 from strandops.simulator.provider import get_cloud_provider
 from strandops.sla import max_error_rate_pct
 
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _allowed_alarm_names() -> set[str]:
+    names = {
+        (os.getenv("AWS_ALARM_NAME") or "strandops-order-backlog").strip(),
+        (os.getenv("AWS_ERROR_ALARM_NAME") or "strandops-order-errors").strip(),
+    }
+    extra = os.getenv("STRANDSOPS_ALLOWED_ALARMS", "")
+    for item in extra.split(","):
+        clean = item.strip()
+        if clean:
+            names.add(clean)
+    return {n for n in names if n}
+
+
+def _sanitize_event_text(value: Any, max_len: int = 240) -> str:
+    cleaned = _CONTROL_CHARS_RE.sub(" ", str(value or "")).strip()
+    return cleaned[:max_len]
+
+
+def _build_canonical_prompt(alarm_name: str, state_val: str, reason: str, trigger_source: str) -> str:
+    return (
+        f"CloudWatch alarm '{alarm_name}' entered state '{state_val}' via {trigger_source} "
+        f"(summary: {reason}). Investigate live AWS telemetry, error logs, queue health, and "
+        "ECS deployment history. Check blast radius, execute a bounded remediation (scale_service "
+        "or rollback_config only) if safe, verify recovery across 3 soak checkpoints with distinct "
+        "post-remediation metric observations, run-scoped order reconciliation, and a mandatory "
+        "synthetic canary order, then generate an incident postmortem."
+    )
+
 
 def parse_incident_event(raw_body: str) -> Dict[str, Any]:
-    """Normalize an EventBridge CloudWatch Alarm event or manual trigger payload."""
+    """Validate and normalize an EventBridge CloudWatch Alarm event or manual trigger payload."""
     payload = json.loads(raw_body)
     if not isinstance(payload, dict):
         raise ValueError("Incident SQS message body must be a JSON object")
 
+    allowed_alarms = _allowed_alarm_names()
+    expected_region = (os.getenv("AWS_REGION") or "us-east-1").strip()
+    expected_account = (os.getenv("AWS_ACCOUNT_ID") or "").replace("-", "").strip()
+
     # EventBridge CloudWatch Alarm State Change format
-    if payload.get("source") == "aws.cloudwatch" and isinstance(payload.get("detail"), dict):
-        detail = payload["detail"]
-        alarm_name = detail.get("alarmName", "strandops-order-backlog")
-        state = detail.get("state", {})
-        state_val = state.get("value", "ALARM")
-        reason = state.get("reason", "CloudWatch Alarm triggered")
-        change_time = state.get("timestamp") or payload.get("time") or datetime.now(timezone.utc).isoformat()
-        event_id = payload.get("id") or f"{alarm_name}:{state_val}:{change_time}"
+    source = payload.get("source")
+    if source == "aws.cloudwatch":
+        if payload.get("detail-type") != "CloudWatch Alarm State Change":
+            raise ValueError("Invalid CloudWatch EventBridge detail-type")
+        event_id = str(payload.get("id") or "").strip()
+        if not event_id:
+            raise ValueError("Missing EventBridge event id on CloudWatch alarm event")
+
+        evt_region = str(payload.get("region") or "").strip()
+        if evt_region and evt_region != expected_region:
+            raise ValueError(f"Unexpected CloudWatch event region '{evt_region}' (expected '{expected_region}')")
+
+        evt_account = str(payload.get("account") or "").replace("-", "").strip()
+        if expected_account and evt_account and evt_account != expected_account:
+            raise ValueError("Unexpected CloudWatch event AWS account")
+
+        detail = payload.get("detail")
+        if not isinstance(detail, dict):
+            raise ValueError("Missing detail object on CloudWatch alarm event")
+
+        alarm_name = str(detail.get("alarmName") or "").strip()
+        if not alarm_name or alarm_name not in allowed_alarms:
+            raise ValueError(f"Unrecognized or disallowed CloudWatch alarmName '{alarm_name}'")
+
+        state = detail.get("state")
+        if not isinstance(state, dict) or not str(state.get("value") or "").strip():
+            raise ValueError("Missing detail.state.value on CloudWatch alarm event")
+        state_val = str(state["value"]).strip()
+        reason = _sanitize_event_text(state.get("reason") or "CloudWatch Alarm triggered")
+        change_time = str(
+            state.get("timestamp") or payload.get("time") or datetime.now(timezone.utc).isoformat()
+        )
         return {
             "alarm_name": alarm_name,
             "state": state_val,
@@ -49,32 +109,30 @@ def parse_incident_event(raw_body: str) -> Dict[str, Any]:
             "detected_at": change_time,
             "idempotency_key": f"{alarm_name}:{state_val}:{change_time[:16]}",
             "event_id": event_id,
-            "prompt": (
-                f"CloudWatch alarm '{alarm_name}' entered state '{state_val}' ({reason}). "
-                "Investigate live AWS telemetry, error logs, queue health, and ECS deployment history. "
-                "Check blast radius, execute a bounded remediation if safe, verify recovery across 3 soak "
-                "checkpoints including a synthetic canary order, and generate an incident postmortem."
-            ),
+            "prompt": _build_canonical_prompt(alarm_name, state_val, reason, "eventbridge-cloudwatch-alarm"),
         }
 
-    # Manual / developer trigger payload
-    alarm_name = payload.get("alarm_name", "manual-trigger")
-    reason = payload.get("reason", "Manual operator investigation trigger")
-    detected_at = payload.get("timestamp") or datetime.now(timezone.utc).isoformat()
-    idem = payload.get("idempotency_key") or f"manual:{payload.get('incident_id') or detected_at[:19]}"
+    if isinstance(source, str) and source.startswith("aws."):
+        raise ValueError(f"Unsupported AWS event source '{source}'")
+
+    # Manual / developer trigger payload (never accepts arbitrary prompt overrides)
+    alarm_name = str(payload.get("alarm_name") or "").strip()
+    if not alarm_name or alarm_name not in allowed_alarms:
+        raise ValueError(f"Unrecognized or disallowed manual trigger alarm_name '{alarm_name}'")
+    state_val = str(payload.get("state") or "ALARM").strip()
+    reason = _sanitize_event_text(payload.get("reason") or "Manual operator investigation trigger")
+    detected_at = str(payload.get("timestamp") or datetime.now(timezone.utc).isoformat())
+    idem = str(payload.get("idempotency_key") or f"manual:{payload.get('incident_id') or detected_at[:19]}")
+    trigger_source = _sanitize_event_text(payload.get("trigger_source") or "manual-sqs-trigger", max_len=64)
     return {
         "alarm_name": alarm_name,
-        "state": payload.get("state", "ALARM"),
+        "state": state_val,
         "reason": reason,
-        "trigger_source": payload.get("trigger_source", "manual-sqs-trigger"),
+        "trigger_source": trigger_source,
         "detected_at": detected_at,
         "idempotency_key": idem,
-        "event_id": payload.get("incident_id") or idem,
-        "prompt": payload.get("prompt") or (
-            f"Incident alert ({alarm_name}): {reason}. "
-            "Investigate telemetry, error logs, queue health, and ECS deployment history; check blast radius; "
-            "execute bounded remediation; verify recovery across 3 soak checks + canary order; and write postmortem."
-        ),
+        "event_id": str(payload.get("incident_id") or idem),
+        "prompt": _build_canonical_prompt(alarm_name, state_val, reason, trigger_source),
     }
 
 
@@ -116,8 +174,13 @@ class IncidentWorker:
         self.stop_event = threading.Event()
         self._last_snapshot_mono = 0.0
 
-    def _start_visibility_extender(self, receipt_handle: str) -> tuple[threading.Event, threading.Thread]:
+    def _start_visibility_extender(
+        self,
+        receipt_handle: str,
+        incident_id: Optional[str] = None,
+    ) -> tuple[threading.Event, threading.Thread, threading.Event]:
         done = threading.Event()
+        lock_lost = threading.Event()
         interval = max(15, self.visibility_timeout // 3)
 
         def _beat() -> None:
@@ -125,17 +188,24 @@ class IncidentWorker:
                 if self.stop_event.is_set():
                     break
                 try:
-                    self.sqs.change_message_visibility(
-                        QueueUrl=self.incidents_queue_url,
-                        ReceiptHandle=receipt_handle,
-                        VisibilityTimeout=self.visibility_timeout,
-                    )
+                    if receipt_handle:
+                        self.sqs.change_message_visibility(
+                            QueueUrl=self.incidents_queue_url,
+                            ReceiptHandle=receipt_handle,
+                            VisibilityTimeout=self.visibility_timeout,
+                        )
+                    if incident_id and hasattr(self.store, "renew_incident_lock"):
+                        if not self.store.renew_incident_lock(incident_id, ttl_seconds=self.visibility_timeout):
+                            lock_lost.set()
+                            break
                 except Exception:
+                    if incident_id:
+                        lock_lost.set()
                     break
 
         t = threading.Thread(target=_beat, daemon=True)
         t.start()
-        return done, t
+        return done, t, lock_lost
 
     def refresh_system_state(self, force: bool = False) -> None:
         now_mono = time.monotonic()
@@ -155,20 +225,72 @@ class IncidentWorker:
         except Exception:
             pass
 
+    @staticmethod
+    def _is_structured_verification_resolved(verification: Optional[Dict[str, Any]]) -> tuple[bool, List[str]]:
+        """Validate the actual structured recovery verification result before allowing RESOLVED."""
+        reasons: List[str] = []
+        if not isinstance(verification, dict):
+            return False, ["Missing structured verification result from verify_system_recovery"]
+
+        if verification.get("source") != "aws-live":
+            reasons.append(f"Unexpected verification source '{verification.get('source')}'")
+        if verification.get("all_recovered") is not True:
+            reasons.append("Verification all_recovered is not True")
+        if verification.get("stability") != "STABLE":
+            reasons.append(f"Verification stability is '{verification.get('stability')}' (must be STABLE)")
+        ver_total = int(verification.get("verification_checkpoints") or 0)
+        ver_passed = int(verification.get("checkpoints_passed") or 0)
+        if ver_total < 3:
+            reasons.append("Fewer than 3 verification checkpoints executed")
+        if ver_passed < ver_total or ver_passed < 3 or int(verification.get("checkpoints_failed") or 0) != 0:
+            reasons.append("Not all mandatory recovery checkpoints passed")
+        if int(verification.get("distinct_metric_observations") or 0) < 2:
+            reasons.append("Insufficient distinct post-remediation metric observations")
+        if verification.get("queue_draining") is not True:
+            reasons.append("SQS backlog draining was not confirmed")
+
+        canary = verification.get("canary_verification")
+        if not isinstance(canary, dict) or canary.get("executed") is not True or canary.get("passed") is not True:
+            reasons.append("Mandatory live canary order verification did not execute and pass")
+
+        orders_rec = verification.get("orders_reconciliation")
+        if (
+            not isinstance(orders_rec, dict)
+            or orders_rec.get("reconciled") is not True
+            or int(orders_rec.get("pending") or 0) != 0
+            or int(orders_rec.get("failed") or 0) != 0
+        ):
+            reasons.append("Affected order reconciliation did not confirm all orders completed")
+
+        dlq_unrec = verification.get("dlq_unrecovered_count")
+        if dlq_unrec not in (0, None):
+            reasons.append(f"Unrecovered orders remain in DLQ ({dlq_unrec})")
+
+        return len(reasons) == 0, reasons
+
     def handle_message(self, message: Dict[str, Any]) -> Dict[str, Any]:
         receipt_handle = message.get("ReceiptHandle", "")
-        hb_done, hb_thread = self._start_visibility_extender(receipt_handle)
+        try:
+            event = parse_incident_event(message.get("Body", "{}"))
+        except Exception as exc:
+            if receipt_handle:
+                try:
+                    self.sqs.delete_message(QueueUrl=self.incidents_queue_url, ReceiptHandle=receipt_handle)
+                except Exception:
+                    pass
+            return {"status": "rejected_invalid_event", "error": f"{type(exc).__name__}: {exc}"}
+
+        if str(event.get("state", "")).upper() != "ALARM":
+            if receipt_handle:
+                self.sqs.delete_message(QueueUrl=self.incidents_queue_url, ReceiptHandle=receipt_handle)
+            return {"status": "ignored_non_alarm", "state": event.get("state")}
+
         incident_id = f"INC-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
+        hb_done, hb_thread, lock_lost = self._start_visibility_extender(receipt_handle, incident_id=incident_id)
         lock_acquired = False
         incident_created = False
 
         try:
-            event = parse_incident_event(message.get("Body", "{}"))
-            if str(event.get("state", "ALARM")).upper() != "ALARM":
-                if receipt_handle:
-                    self.sqs.delete_message(QueueUrl=self.incidents_queue_url, ReceiptHandle=receipt_handle)
-                return {"status": "ignored_non_alarm", "state": event.get("state")}
-
             lock_acquired = self.store.acquire_incident_lock(incident_id, ttl_seconds=self.visibility_timeout)
             if not lock_acquired:
                 if receipt_handle:
@@ -192,7 +314,8 @@ class IncidentWorker:
                     self.sqs.delete_message(QueueUrl=self.incidents_queue_url, ReceiptHandle=receipt_handle)
                 return {"status": "deduplicated", "idempotency_key": event["idempotency_key"]}
 
-            safety_policy.set_incident_lock(incident_id)
+            ownership_checker = getattr(self.store, "validate_incident_lock_ownership", None)
+            safety_policy.set_incident_lock(incident_id, ownership_checker=ownership_checker)
             safety_policy.clear_audit_log()
             safety_policy.clear_evidence()
 
@@ -240,31 +363,58 @@ class IncidentWorker:
                     metadata=entry,
                 )
 
-            # Re-check live cluster status objectively after agent finishes
+            # Validate lock ownership + actual structured recovery verification + objective post-snapshot
+            lock_still_owned = not lock_lost.is_set()
+            if lock_still_owned and callable(ownership_checker):
+                lock_still_owned = bool(ownership_checker(incident_id))
+
+            structured_ver = safety_policy.get_last_verification_result()
+            ver_ok, ver_reasons = self._is_structured_verification_resolved(structured_ver)
+
             provider = get_cloud_provider()
             post_snap = provider.live_telemetry_snapshot() if hasattr(provider, "live_telemetry_snapshot") else {}
             ecs_info = post_snap.get("ecs") or {}
             metrics = post_snap.get("metrics") or {}
             err_pct = metrics.get("error_rate_pct")
             sla_err = max_error_rate_pct()
-            known_good_ok = ecs_info.get("matches_known_good") is not False
+            known_good_env = (os.getenv("KNOWN_GOOD_TASK_DEFINITION_ARN") or "").strip()
+            known_good_ok = (
+                ecs_info.get("matches_known_good") is True
+                if known_good_env
+                else ecs_info.get("matches_known_good") is not False
+            )
             rollout_ok = not bool(ecs_info.get("deployment_in_progress"))
-            final_ok = (
+            tasks_ok = ecs_info.get("all_running_tasks_match_active") is not False
+            sqs_info = post_snap.get("sqs") or {}
+            running_cnt = ecs_info.get("running_count")
+            desired_cnt = ecs_info.get("desired_count")
+            post_snap_ok = (
                 post_snap.get("data_quality") == "fresh"
                 and ecs_info.get("status") == "ok"
-                and ecs_info.get("running_count") == ecs_info.get("desired_count")
+                and running_cnt is not None
+                and running_cnt == desired_cnt
+                and int(running_cnt) >= 1
                 and rollout_ok
+                and tasks_ok
                 and known_good_ok
                 and (err_pct is not None and err_pct <= sla_err)
+                and sqs_info.get("dlq_count") in (0, None)
             )
+
+            final_ok = lock_still_owned and ver_ok and post_snap_ok
             final_status = "RESOLVED" if final_ok else "ESCALATED"
             mttr_sec = time.monotonic() - started_mono
+
+            if not lock_still_owned:
+                ver_reasons.append("Incident lock ownership lost during execution")
+            if not post_snap_ok:
+                ver_reasons.append("Post-remediation cluster snapshot is not healthy/fresh")
 
             self.store.append_event(
                 incident_id,
                 step="VERIFY",
                 title=f"Investigation complete ({final_status})",
-                details=reply_text[:1500],
+                details=reply_text[:1500] if final_ok else f"Escalated: {'; '.join(ver_reasons)}",
                 status="SUCCESS" if final_ok else "WARN",
             )
 
@@ -275,6 +425,15 @@ class IncidentWorker:
                 remediation_summary=reply_text[:500],
                 safety_checks=audit_entries,
                 verification={
+                    "all_recovered": bool((structured_ver or {}).get("all_recovered")) if structured_ver else False,
+                    "stability": (structured_ver or {}).get("stability"),
+                    "verification_checkpoints": (structured_ver or {}).get("verification_checkpoints"),
+                    "checkpoints_passed": (structured_ver or {}).get("checkpoints_passed"),
+                    "distinct_metric_observations": (structured_ver or {}).get("distinct_metric_observations"),
+                    "canary_verification": (structured_ver or {}).get("canary_verification"),
+                    "orders_reconciliation": (structured_ver or {}).get("orders_reconciliation"),
+                    "dlq_unrecovered_count": (structured_ver or {}).get("dlq_unrecovered_count"),
+                    "escalation_reasons": ver_reasons if not final_ok else [],
                     "data_quality": post_snap.get("data_quality"),
                     "ecs": ecs_info,
                     "sqs": post_snap.get("sqs"),
@@ -287,7 +446,7 @@ class IncidentWorker:
             if post_snap:
                 self.store.write_dashboard_snapshot(post_snap)
 
-            if receipt_handle:
+            if lock_still_owned and receipt_handle:
                 self.sqs.delete_message(QueueUrl=self.incidents_queue_url, ReceiptHandle=receipt_handle)
 
             return {"status": final_status, "incident_id": incident_id, "mttr_seconds": round(mttr_sec, 2)}

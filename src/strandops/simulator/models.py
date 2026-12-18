@@ -30,13 +30,16 @@ class MetricSnapshot(BaseModel):
     """Point-in-time telemetry snapshot for a microservice."""
     service_name: str
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    p50_latency_ms: float
-    p95_latency_ms: float
-    p99_latency_ms: float
-    error_rate_pct: float
-    requests_per_sec: float
-    memory_usage_mb: float
-    cpu_usage_pct: float
+    p50_latency_ms: Optional[float] = None
+    p95_latency_ms: Optional[float] = None
+    p99_latency_ms: Optional[float] = None
+    latency_avg_ms: Optional[float] = None
+    latency_max_ms: Optional[float] = None
+    error_rate_pct: Optional[float] = None
+    requests_per_sec: Optional[float] = None
+    memory_usage_mb: Optional[float] = None
+    memory_utilization_pct: Optional[float] = None
+    cpu_usage_pct: Optional[float] = None
     status: ServiceHealth
 
 

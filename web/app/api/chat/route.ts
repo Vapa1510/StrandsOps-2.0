@@ -9,7 +9,7 @@ export async function POST(req: Request) {
     const query = body.query || "Investigate cluster health and remediate any SLA breaches.";
     const result = runAutonomousTriage(query);
     return NextResponse.json(result);
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }

@@ -40,7 +40,7 @@ export function TelemetryTable({ mode, liveData, services }: TelemetryTableProps
                 <th className="py-2.5 px-3 font-medium">Data Quality</th>
                 <th className="py-2.5 px-3 font-medium">Processed / Err (5m)</th>
                 <th className="py-2.5 px-3 font-medium">Error %</th>
-                <th className="py-2.5 px-3 font-medium">Max Latency</th>
+                <th className="py-2.5 px-3 font-medium">P99 Latency</th>
                 <th className="py-2.5 px-3 font-medium">SQS Visible / DLQ</th>
                 <th className="py-2.5 px-3 font-medium">ECS Tasks</th>
               </tr>

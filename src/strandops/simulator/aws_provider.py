@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
@@ -244,11 +245,17 @@ class LiveAWSProvider(CloudProvider):
                         name = item.get("name", "")
                         if name in ("WORKER_FAULT_MODE", "WORKER_REVISION", "WORKER_PROCESS_DELAY_MS"):
                             env_map[name] = item.get("value", "")
+                raw_mem = td.get("memory") or (containers[0].get("memory") if containers else None)
+                try:
+                    memory_mib = float(raw_mem) if raw_mem is not None else None
+                except (TypeError, ValueError):
+                    memory_mib = None
                 td_details = {
                     "family": td.get("family"),
                     "revision": td.get("revision"),
                     "task_definition_arn": td.get("taskDefinitionArn", active_td_arn),
                     "image": containers[0].get("image") if containers else None,
+                    "memory_mib": memory_mib,
                     "env_flags": env_map,
                 }
                 family = td.get("family")
@@ -257,6 +264,26 @@ class LiveAWSProvider(CloudProvider):
                     recent_revisions = ltd.get("taskDefinitionArns", [])
             except Exception as exc:
                 td_details = {"task_definition_arn": active_td_arn, "error": f"{type(exc).__name__}: {exc}"}
+
+        all_running_tasks_match_active = True
+        running_task_definitions: List[str] = []
+        try:
+            running_list = self.ecs.list_tasks(
+                cluster=self.ecs_cluster, serviceName=target, desiredStatus="RUNNING", maxResults=20
+            )
+            running_arns = running_list.get("taskArns", [])
+            if isinstance(running_arns, list) and running_arns:
+                r_resp = self.ecs.describe_tasks(cluster=self.ecs_cluster, tasks=running_arns)
+                for rt in r_resp.get("tasks", []):
+                    rtd = rt.get("taskDefinitionArn")
+                    if rtd:
+                        running_task_definitions.append(str(rtd))
+                if running_task_definitions:
+                    all_running_tasks_match_active = all(
+                        rtd == active_td_arn for rtd in running_task_definitions
+                    )
+        except Exception:
+            pass
 
         stopped_tasks: List[Dict[str, Any]] = []
         try:
@@ -291,6 +318,8 @@ class LiveAWSProvider(CloudProvider):
             "active_task_definition": active_td_arn,
             "known_good_task_definition": known_good or None,
             "matches_known_good": is_known_good_active if known_good else None,
+            "all_running_tasks_match_active": all_running_tasks_match_active,
+            "running_task_definitions": running_task_definitions,
             "task_definition_details": td_details,
             "deployments": deployments,
             "deployment_in_progress": deployment_in_progress,
@@ -305,45 +334,262 @@ class LiveAWSProvider(CloudProvider):
             ],
         }
 
+    def wait_for_service_stable(
+        self,
+        service_name: Optional[str] = None,
+        expected_task_definition: Optional[str] = None,
+        expected_desired_count: Optional[int] = None,
+        timeout_seconds: float = 120.0,
+        poll_interval: float = 5.0,
+    ) -> Dict[str, Any]:
+        """Poll ECS until the intended task definition and desired count stabilize."""
+        deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+        last_info: Dict[str, Any] = {}
+        while True:
+            info = self.get_deployment_history(service_name)
+            last_info = info
+            if info.get("status") == "ok":
+                deployments = info.get("deployments") or []
+                desired = int(info.get("desired_count") or 0)
+                running = int(info.get("running_count") or 0)
+                active_td = info.get("active_task_definition")
+                primary = deployments[0] if deployments else {}
+                rollout_state = primary.get("rollout_state")
+
+                if any(d.get("rollout_state") == "FAILED" for d in deployments):
+                    return {
+                        "stable": False,
+                        "status": "failed",
+                        "reason": "ECS deployment entered FAILED rollout_state.",
+                        "deployment": info,
+                    }
+
+                td_ok = (
+                    not expected_task_definition
+                    or (
+                        active_td == expected_task_definition
+                        and primary.get("task_definition") == expected_task_definition
+                    )
+                )
+                count_ok = expected_desired_count is None or desired == int(expected_desired_count)
+                tasks_ok = bool(info.get("all_running_tasks_match_active", True))
+                stabilized = (
+                    not info.get("deployment_in_progress")
+                    and len(deployments) == 1
+                    and rollout_state == "COMPLETED"
+                    and running == desired
+                    and running >= 1
+                    and td_ok
+                    and count_ok
+                    and tasks_ok
+                )
+                if stabilized:
+                    return {
+                        "stable": True,
+                        "status": "completed",
+                        "active_task_definition": active_td,
+                        "desired_count": desired,
+                        "running_count": running,
+                    }
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return {
+                    "stable": False,
+                    "status": "timeout",
+                    "reason": (
+                        f"ECS service did not stabilize within {timeout_seconds}s "
+                        f"(expected_td={expected_task_definition}, active_td={last_info.get('active_task_definition')})."
+                    ),
+                    "deployment": last_info,
+                }
+            time.sleep(min(poll_interval, remaining))
+
     # ── Explicit Live Telemetry Contract ─────────────────────────────────
 
-    def _query_orders_summary(self) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
+    @staticmethod
+    def _paginate_query(table: Any, **kwargs: Any) -> tuple[int, List[Dict[str, Any]]]:
+        """Execute a DynamoDB table.query across all LastEvaluatedKey pages."""
+        total_count = 0
+        items: List[Dict[str, Any]] = []
+        params = dict(kwargs)
+        while True:
+            resp = table.query(**params)
+            if not isinstance(resp, dict):
+                break
+            page_items = resp.get("Items")
+            if isinstance(page_items, list):
+                items.extend(page_items)
+                total_count += len(page_items)
+            else:
+                total_count += int(resp.get("Count", 0))
+            last_key = resp.get("LastEvaluatedKey")
+            if not isinstance(last_key, dict) or not last_key:
+                break
+            params["ExclusiveStartKey"] = last_key
+        return total_count, items
+
+    @staticmethod
+    def _summarize_unique_orders(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Deduplicate orders by order_id and exclude synthetic canary probes from customer totals."""
+        by_order: Dict[str, Dict[str, Any]] = {}
+        canary_completed = 0
+        for item in items:
+            oid = str(item.get("order_id") or "")
+            if not oid:
+                continue
+            if item.get("is_canary") or oid.startswith("CANARY-"):
+                if item.get("status") == "COMPLETED":
+                    canary_completed += 1
+                continue
+            by_order[oid] = item
+
+        counts = {"PENDING": 0, "COMPLETED": 0, "FAILED": 0}
+        delayed_value_inr = 0.0
+        for item in by_order.values():
+            st = str(item.get("status") or "PENDING").upper()
+            if st in counts:
+                counts[st] += 1
+            if st == "PENDING":
+                delayed_value_inr += float(item.get("amount_inr", 0) or 0)
+
+        total = counts["PENDING"] + counts["COMPLETED"] + counts["FAILED"]
+        completion_rate = round((counts["COMPLETED"] / total) * 100.0, 2) if total > 0 else None
+        return {
+            "pending": counts["PENDING"],
+            "completed": counts["COMPLETED"],
+            "failed": counts["FAILED"],
+            "total": total,
+            "unique_orders": len(by_order),
+            "canary_completed": canary_completed,
+            "delayed_value_inr": round(delayed_value_inr, 2),
+            "completion_rate_pct": completion_rate,
+            "reconciled": counts["PENDING"] == 0 and counts["FAILED"] == 0,
+        }
+
+    def _query_orders_summary(self, run_id: Optional[str] = None) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
         if not self.orders_table_name:
             return None, "AWS_ORDERS_TABLE is not configured"
         try:
             table = self.ddb.Table(self.orders_table_name)
+            if run_id:
+                _, items = self._paginate_query(
+                    table,
+                    IndexName="run_id-index",
+                    KeyConditionExpression=Key("run_id").eq(run_id),
+                )
+                summary = self._summarize_unique_orders(items)
+                summary["scope"] = "run"
+                summary["run_id"] = run_id
+                return summary, None
+
             counts: Dict[str, int] = {}
+            all_items: List[Dict[str, Any]] = []
+            items_returned = False
             for st in ("PENDING", "COMPLETED", "FAILED"):
-                resp = table.query(
+                cnt, st_items = self._paginate_query(
+                    table,
                     IndexName="status-index",
                     KeyConditionExpression=Key("status").eq(st),
-                    Select="COUNT",
                 )
-                counts[st] = int(resp.get("Count", 0))
+                if st_items:
+                    items_returned = True
+                    for it in st_items:
+                        it_copy = dict(it)
+                        it_copy.setdefault("status", st)
+                        all_items.append(it_copy)
+                counts[st] = cnt
+
+            if items_returned:
+                non_canary = [
+                    it for it in all_items
+                    if not it.get("is_canary")
+                    and not str(it.get("order_id") or "").startswith("CANARY-")
+                    and not str(it.get("run_id") or "").startswith("canary")
+                ]
+                run_candidates = [it for it in non_canary if it.get("run_id")]
+                active_run_id: Optional[str] = None
+                if run_candidates:
+                    latest_item = max(
+                        run_candidates,
+                        key=lambda it: str(it.get("updated_at") or it.get("created_at") or ""),
+                    )
+                    active_run_id = str(latest_item.get("run_id"))
+                    scoped_items = [it for it in non_canary if str(it.get("run_id") or "") == active_run_id]
+                else:
+                    scoped_items = non_canary
+                summary = self._summarize_unique_orders(scoped_items)
+                summary["scope"] = "run" if active_run_id else "unique"
+                if active_run_id:
+                    summary["run_id"] = active_run_id
+                return summary, None
 
             delayed_value_inr = 0.0
             if counts["PENDING"] > 0:
-                pending_items = table.query(
+                _, pending_items = self._paginate_query(
+                    table,
                     IndexName="status-index",
                     KeyConditionExpression=Key("status").eq("PENDING"),
-                    ProjectionExpression="amount_inr",
-                    Limit=500,
+                    ProjectionExpression="order_id, amount_inr",
                 )
-                for item in pending_items.get("Items", []):
-                    delayed_value_inr += float(item.get("amount_inr", 0))
+                seen_pending: Dict[str, float] = {}
+                for idx, item in enumerate(pending_items):
+                    oid = str(item.get("order_id") or f"anon-{idx}")
+                    if oid not in seen_pending:
+                        seen_pending[oid] = float(item.get("amount_inr", 0) or 0)
+                delayed_value_inr = sum(seen_pending.values())
 
             total = counts["PENDING"] + counts["COMPLETED"] + counts["FAILED"]
             completion_rate = round((counts["COMPLETED"] / total) * 100.0, 2) if total > 0 else None
             return {
+                "scope": "global",
                 "pending": counts["PENDING"],
                 "completed": counts["COMPLETED"],
                 "failed": counts["FAILED"],
                 "total": total,
                 "delayed_value_inr": round(delayed_value_inr, 2),
                 "completion_rate_pct": completion_rate,
+                "reconciled": counts["PENDING"] == 0 and counts["FAILED"] == 0,
             }, None
         except Exception as exc:
             return None, f"DynamoDB order query failed: {type(exc).__name__}: {exc}"
+
+    def reconcile_orders(self, run_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Run-scoped DynamoDB order reconciliation with pagination and unique order counting."""
+        if not self.orders_table_name:
+            return {"reconciled": False, "reason": "AWS_ORDERS_TABLE is not configured"}
+
+        scoped_runs = [r for r in (run_ids or []) if r and not str(r).startswith("canary")]
+        if not scoped_runs:
+            env_run = (os.getenv("STRANDSOPS_ACTIVE_RUN_ID") or "").strip()
+            if env_run:
+                scoped_runs = [env_run]
+
+        if not scoped_runs:
+            summary, err = self._query_orders_summary()
+            if err or summary is None:
+                return {"reconciled": False, "scope": "global", "error": err or "Unavailable"}
+            return summary
+
+        table = self.ddb.Table(self.orders_table_name)
+        all_items: List[Dict[str, Any]] = []
+        per_run: Dict[str, Dict[str, Any]] = {}
+        try:
+            for rid in scoped_runs:
+                _, items = self._paginate_query(
+                    table,
+                    IndexName="run_id-index",
+                    KeyConditionExpression=Key("run_id").eq(rid),
+                )
+                all_items.extend(items)
+                per_run[rid] = self._summarize_unique_orders(items)
+            combined = self._summarize_unique_orders(all_items)
+            combined["scope"] = "run"
+            combined["run_ids"] = scoped_runs
+            combined["runs"] = per_run
+            return combined
+        except Exception as exc:
+            return {"reconciled": False, "scope": "run", "run_ids": scoped_runs, "error": f"{type(exc).__name__}: {exc}"}
 
     def _query_sqs_metrics(self) -> tuple[Dict[str, Any], List[str]]:
         reasons: List[str] = []
@@ -420,6 +666,42 @@ class LiveAWSProvider(CloudProvider):
                     },
                     "Period": 60,
                     "Stat": "Sum",
+                },
+            },
+            {
+                "Id": "latency_p50",
+                "MetricStat": {
+                    "Metric": {
+                        "Namespace": "StrandsOps/FestiveOrders",
+                        "MetricName": "ProcessingLatencyMs",
+                        "Dimensions": [{"Name": "Service", "Value": self.ecs_service}],
+                    },
+                    "Period": 60,
+                    "Stat": "p50",
+                },
+            },
+            {
+                "Id": "latency_p95",
+                "MetricStat": {
+                    "Metric": {
+                        "Namespace": "StrandsOps/FestiveOrders",
+                        "MetricName": "ProcessingLatencyMs",
+                        "Dimensions": [{"Name": "Service", "Value": self.ecs_service}],
+                    },
+                    "Period": 60,
+                    "Stat": "p95",
+                },
+            },
+            {
+                "Id": "latency_p99",
+                "MetricStat": {
+                    "Metric": {
+                        "Namespace": "StrandsOps/FestiveOrders",
+                        "MetricName": "ProcessingLatencyMs",
+                        "Dimensions": [{"Name": "Service", "Value": self.ecs_service}],
+                    },
+                    "Period": 60,
+                    "Stat": "p99",
                 },
             },
             {
@@ -503,17 +785,33 @@ class LiveAWSProvider(CloudProvider):
                 "orders_processed_5m": None,
                 "order_errors_5m": None,
                 "error_rate_pct": None,
+                "error_rate_5m_pct": None,
                 "latency_avg_ms": None,
+                "latency_max_ms": None,
+                "p50_latency_ms": None,
+                "p95_latency_ms": None,
                 "p99_latency_ms": None,
                 "oldest_message_age_sec": None,
                 "cpu_utilization_pct": None,
                 "memory_utilization_pct": None,
                 "metric_timestamp": None,
+                "app_metric_timestamp": None,
+                "app_metrics_fresh": False,
                 "fresh": False,
             }, reasons
 
+        _APP_METRIC_IDS = {
+            "orders_processed",
+            "order_errors",
+            "latency_p50",
+            "latency_p95",
+            "latency_p99",
+            "latency_avg",
+            "latency_max",
+        }
         by_id: Dict[str, Dict[str, Any]] = {}
         latest_ts: Optional[datetime] = None
+        app_latest_ts: Optional[datetime] = None
         for r in res.get("MetricDataResults", []):
             vals = r.get("Values", [])
             tss = r.get("Timestamps", [])
@@ -522,6 +820,8 @@ class LiveAWSProvider(CloudProvider):
                 ts = tss[0] if tss[0].tzinfo else tss[0].replace(tzinfo=timezone.utc)
                 if latest_ts is None or ts > latest_ts:
                     latest_ts = ts
+                if r["Id"] in _APP_METRIC_IDS and (app_latest_ts is None or ts > app_latest_ts):
+                    app_latest_ts = ts
 
         processed_vals = by_id.get("orders_processed", {}).get("values", [])
         processed_tss = by_id.get("orders_processed", {}).get("timestamps", [])
@@ -536,10 +836,11 @@ class LiveAWSProvider(CloudProvider):
             p5 = orders_processed_5m or 0
             e5 = order_errors_5m or 0
             t5 = p5 + e5
-            error_rate_5m_pct = round((e5 / t5) * 100.0, 2) if t5 > 0 else 0.0
+            error_rate_5m_pct = round((e5 / t5) * 100.0, 2) if t5 > 0 else None
 
         # Compute current error_rate_pct from the latest 60s bucket so post-rollback
         # recovery isn't poisoned by pre-rollback errors earlier in the 5m window.
+        # Zero-denominator (0 processed and 0 errors) returns None rather than 0.0%.
         error_rate_pct: Optional[float] = None
         if processed_vals or error_vals:
             raw_p_ts = processed_tss[0] if processed_tss else None
@@ -560,8 +861,11 @@ class LiveAWSProvider(CloudProvider):
                 p_cur = float(processed_vals[0]) if processed_vals else 0.0
                 e_cur = float(error_vals[0]) if error_vals else 0.0
             cur_total = p_cur + e_cur
-            error_rate_pct = round((e_cur / cur_total) * 100.0, 2) if cur_total > 0 else 0.0
+            error_rate_pct = round((e_cur / cur_total) * 100.0, 2) if cur_total > 0 else None
 
+        lat_p50_vals = by_id.get("latency_p50", {}).get("values", [])
+        lat_p95_vals = by_id.get("latency_p95", {}).get("values", [])
+        lat_p99_vals = by_id.get("latency_p99", {}).get("values", [])
         lat_avg_vals = by_id.get("latency_avg", {}).get("values", [])
         lat_max_vals = by_id.get("latency_max", {}).get("values", [])
         age_vals = by_id.get("oldest_msg_age", {}).get("values", [])
@@ -569,6 +873,7 @@ class LiveAWSProvider(CloudProvider):
         mem_vals = by_id.get("ecs_mem", {}).get("values", [])
 
         fresh = False
+        app_metrics_fresh = False
         if latest_ts is not None:
             fresh = (now - latest_ts).total_seconds() <= freshness_sec
             if not fresh:
@@ -576,17 +881,25 @@ class LiveAWSProvider(CloudProvider):
         else:
             reasons.append("No recent CloudWatch datapoints returned in last 5 minutes")
 
+        if app_latest_ts is not None:
+            app_metrics_fresh = (now - app_latest_ts).total_seconds() <= freshness_sec
+
         return {
             "orders_processed_5m": orders_processed_5m,
             "order_errors_5m": order_errors_5m,
             "error_rate_pct": error_rate_pct,
             "error_rate_5m_pct": error_rate_5m_pct,
             "latency_avg_ms": round(float(lat_avg_vals[0]), 2) if lat_avg_vals else None,
-            "p99_latency_ms": round(float(lat_max_vals[0]), 2) if lat_max_vals else None,
+            "latency_max_ms": round(float(lat_max_vals[0]), 2) if lat_max_vals else None,
+            "p50_latency_ms": round(float(lat_p50_vals[0]), 2) if lat_p50_vals else None,
+            "p95_latency_ms": round(float(lat_p95_vals[0]), 2) if lat_p95_vals else None,
+            "p99_latency_ms": round(float(lat_p99_vals[0]), 2) if lat_p99_vals else None,
             "oldest_message_age_sec": round(float(age_vals[0]), 1) if age_vals else None,
             "cpu_utilization_pct": round(float(cpu_vals[0]), 1) if cpu_vals else None,
             "memory_utilization_pct": round(float(mem_vals[0]), 1) if mem_vals else None,
             "metric_timestamp": latest_ts.isoformat() if latest_ts else None,
+            "app_metric_timestamp": app_latest_ts.isoformat() if app_latest_ts else None,
+            "app_metrics_fresh": app_metrics_fresh,
             "fresh": fresh,
         }, reasons
 
@@ -682,20 +995,28 @@ class LiveAWSProvider(CloudProvider):
         alarm_state = snap["alarm"].get("state")
 
         err_pct = metrics.get("error_rate_pct")
+        p50_ms = metrics.get("p50_latency_ms")
+        p95_ms = metrics.get("p95_latency_ms")
         p99_ms = metrics.get("p99_latency_ms")
-        p50_ms = metrics.get("latency_avg_ms")
+        lat_avg_ms = metrics.get("latency_avg_ms")
+        lat_max_ms = metrics.get("latency_max_ms")
         processed_5m = metrics.get("orders_processed_5m")
 
         # Only build a MetricSnapshot when real CloudWatch measurements exist;
-        # avoid inventing fake 0.0ms / 0.0% healthy values when metrics are missing.
-        if err_pct is None and p99_ms is None:
+        # never invent 0.0ms / 0.0% healthy defaults when metrics are missing.
+        if err_pct is None and p99_ms is None and lat_avg_ms is None and lat_max_ms is None:
             self.last_telemetry_error = "No CloudWatch error or latency datapoints available"
             return []
 
-        effective_err = err_pct if err_pct is not None else 0.0
-        effective_p99 = p99_ms if p99_ms is not None else 0.0
-        effective_p50 = p50_ms if p50_ms is not None else 0.0
-        rps = round((processed_5m or 0) / 300.0, 2) if processed_5m is not None else 0.0
+        rps = round(float(processed_5m) / 300.0, 2) if processed_5m is not None else None
+        mem_pct = metrics.get("memory_utilization_pct")
+        mem_limit_mib = (ecs_info.get("task_definition_details") or {}).get("memory_mib")
+        mem_mb = (
+            round((float(mem_pct) / 100.0) * float(mem_limit_mib), 1)
+            if (mem_pct is not None and mem_limit_mib)
+            else None
+        )
+        cpu_pct = float(metrics["cpu_utilization_pct"]) if metrics.get("cpu_utilization_pct") is not None else None
 
         running = ecs_info.get("running_count") or 0
         desired = ecs_info.get("desired_count") or 0
@@ -703,7 +1024,7 @@ class LiveAWSProvider(CloudProvider):
 
         if running == 0 or (err_pct is not None and err_pct > 5.0) or alarm_state == "ALARM":
             health = ServiceHealth.CRITICAL
-        elif is_sla_breached(effective_err, effective_p99) or visible >= 30 or running < desired:
+        elif is_sla_breached(err_pct, p99_ms) or visible >= 30 or running < desired or err_pct is None:
             health = ServiceHealth.DEGRADED
         else:
             health = ServiceHealth.HEALTHY
@@ -711,13 +1032,16 @@ class LiveAWSProvider(CloudProvider):
         return [
             MetricSnapshot(
                 service_name=self.ecs_service,
-                p50_latency_ms=effective_p50,
-                p95_latency_ms=effective_p99,
-                p99_latency_ms=effective_p99,
-                error_rate_pct=effective_err,
+                p50_latency_ms=p50_ms,
+                p95_latency_ms=p95_ms,
+                p99_latency_ms=p99_ms,
+                latency_avg_ms=lat_avg_ms,
+                latency_max_ms=lat_max_ms,
+                error_rate_pct=err_pct,
                 requests_per_sec=rps,
-                memory_usage_mb=float(metrics.get("memory_utilization_pct") or 0.0),
-                cpu_usage_pct=float(metrics.get("cpu_utilization_pct") or 0.0),
+                memory_usage_mb=mem_mb,
+                memory_utilization_pct=float(mem_pct) if mem_pct is not None else None,
+                cpu_usage_pct=cpu_pct,
                 status=health,
             )
         ]
@@ -893,7 +1217,86 @@ class LiveAWSProvider(CloudProvider):
                 "message": f"ECS update_service failed: {type(exc).__name__}: {exc}",
             }
 
-    def rollback_service_config(self, service_name: str, target_version: str = "previous") -> Dict[str, object]:
+    def redrive_dlq_orders(self, max_messages: int = 200) -> Dict[str, Any]:
+        """Redrive valid festive order messages from DLQ back to the primary orders queue."""
+        if not self.dlq_url or not self.sqs_queue_url:
+            return {
+                "executed": False,
+                "redriven_count": 0,
+                "skipped_invalid_count": 0,
+                "reason": "AWS_SQS_DLQ_URL or AWS_SQS_QUEUE_URL is not configured.",
+            }
+
+        redriven = 0
+        skipped_invalid = 0
+        seen_ids: set[str] = set()
+        processed = 0
+        try:
+            while processed < max_messages:
+                resp = self.sqs.receive_message(
+                    QueueUrl=self.dlq_url,
+                    MaxNumberOfMessages=min(10, max_messages - processed),
+                    WaitTimeSeconds=0,
+                    VisibilityTimeout=30,
+                )
+                messages = resp.get("Messages", [])
+                if not isinstance(messages, list) or not messages:
+                    break
+                progressed = False
+                for msg in messages:
+                    processed += 1
+                    mid = str(msg.get("MessageId") or msg.get("ReceiptHandle") or "")
+                    if mid in seen_ids:
+                        continue
+                    seen_ids.add(mid)
+                    progressed = True
+                    body = msg.get("Body", "")
+                    rh = msg.get("ReceiptHandle", "")
+                    is_valid = False
+                    try:
+                        parsed = json.loads(body)
+                        is_valid = isinstance(parsed, dict) and bool(parsed.get("order_id"))
+                    except Exception:
+                        is_valid = False
+
+                    if is_valid:
+                        self.sqs.send_message(QueueUrl=self.sqs_queue_url, MessageBody=body)
+                        if rh:
+                            self.sqs.delete_message(QueueUrl=self.dlq_url, ReceiptHandle=rh)
+                        redriven += 1
+                    else:
+                        skipped_invalid += 1
+                        if rh:
+                            try:
+                                self.sqs.change_message_visibility(
+                                    QueueUrl=self.dlq_url,
+                                    ReceiptHandle=rh,
+                                    VisibilityTimeout=0,
+                                )
+                            except Exception:
+                                pass
+                if not progressed:
+                    break
+            return {
+                "executed": True,
+                "redriven_count": redriven,
+                "skipped_invalid_count": skipped_invalid,
+            }
+        except Exception as exc:
+            return {
+                "executed": True,
+                "redriven_count": redriven,
+                "skipped_invalid_count": skipped_invalid,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+
+    def rollback_service_config(
+        self,
+        service_name: str,
+        target_version: str = "previous",
+        wait_for_stable: bool = False,
+        stabilize_timeout_seconds: float = 120.0,
+    ) -> Dict[str, object]:
         """Roll back allowlisted ECS service strictly to an approved known-good task definition ARN."""
         norm = service_name.strip().lower().replace(" ", "-").replace("_", "-")
         if not self._is_allowlisted_service(norm):
@@ -946,7 +1349,18 @@ class LiveAWSProvider(CloudProvider):
                 taskDefinition=chosen_arn,
             )
             request_id = upd.get("ResponseMetadata", {}).get("RequestId")
-            return {
+            stability_res: Optional[Dict[str, Any]] = None
+            redrive_res: Optional[Dict[str, Any]] = None
+            if wait_for_stable:
+                stability_res = self.wait_for_service_stable(
+                    norm,
+                    expected_task_definition=chosen_arn,
+                    timeout_seconds=stabilize_timeout_seconds,
+                )
+                if stability_res.get("stable"):
+                    redrive_res = self.redrive_dlq_orders()
+
+            out: Dict[str, object] = {
                 "status": "success",
                 "provider": "aws",
                 "cluster": self.ecs_cluster,
@@ -957,6 +1371,11 @@ class LiveAWSProvider(CloudProvider):
                 "aws_request_id": request_id,
                 "action": f"ECS task definition reverted to {chosen_arn}",
             }
+            if stability_res is not None:
+                out["ecs_stabilization"] = stability_res
+            if redrive_res is not None:
+                out["dlq_redrive"] = redrive_res
+            return out
         except (ClientError, BotoCoreError, Exception) as exc:
             return {
                 "status": "error",
@@ -966,37 +1385,12 @@ class LiveAWSProvider(CloudProvider):
             }
 
     def restart_service_instance(self, service_name: str) -> Dict[str, object]:
-        """Trigger an ECS force-new-deployment for an allowlisted service."""
-        norm = service_name.strip().lower().replace(" ", "-").replace("_", "-")
-        if not self._is_allowlisted_service(norm):
-            return {
-                "status": "blocked",
-                "provider": "aws",
-                "service": norm,
-                "message": f"Target service '{service_name}' is not allowlisted ({self._allowed_services()}).",
-            }
-        try:
-            upd = self.ecs.update_service(
-                cluster=self.ecs_cluster,
-                service=norm,
-                forceNewDeployment=True,
-            )
-            request_id = upd.get("ResponseMetadata", {}).get("RequestId")
-            return {
-                "status": "success",
-                "provider": "aws",
-                "cluster": self.ecs_cluster,
-                "service": norm,
-                "aws_request_id": request_id,
-                "action": "forceNewDeployment triggered on ECS",
-            }
-        except (ClientError, BotoCoreError, Exception) as exc:
-            return {
-                "status": "error",
-                "provider": "aws",
-                "service": norm,
-                "message": f"ECS forceNewDeployment failed: {type(exc).__name__}: {exc}",
-            }
+        """Restart/forceNewDeployment is disabled in live AWS mode (only scaling and rollback are permitted)."""
+        return self._unsupported(
+            "restart_service",
+            service_name,
+            "Live ECS forceNewDeployment is disabled; only bounded scaling and allowlisted rollback are permitted in live AWS mode.",
+        )
 
     # ── Explicitly Unsupported Live Mutations (Never Fake Success) ───────
 

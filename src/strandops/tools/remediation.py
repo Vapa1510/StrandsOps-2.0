@@ -7,6 +7,7 @@ LiveSafetyPolicy when running against live AWS.
 from __future__ import annotations
 
 import json
+import os
 from strands import tool
 from strandops.cloud_backend import cloud
 from strandops.plugins.registry import registry
@@ -37,9 +38,8 @@ def execute_remediation(action_type: str, target: str, parameters_json: str = "{
         action_type: The type of remediation:
                      - 'scale_service' (adds/removes instances, parameters: {"delta": N})
                      - 'rollback_config' (reverts ECS task definition to known-good revision)
-                     - 'restart_service' (gracefully forces new ECS deployment)
-                     - Simulator-only: 'quarantine_messages', 'drain_traffic', 'flush_cache',
-                       'trip_circuit_breaker', 'reroute_traffic'
+                     - Simulator-only: 'restart_service', 'quarantine_messages', 'drain_traffic',
+                       'flush_cache', 'trip_circuit_breaker', 'reroute_traffic'
         target: The target service or resource (e.g. 'festive-order-worker',
                 'order-processing-queue', 'payment-gateway').
         parameters_json: Optional JSON string of parameters (e.g. '{"delta": 2}').
@@ -98,6 +98,30 @@ def execute_remediation(action_type: str, target: str, parameters_json: str = "{
             }, indent=2)
         try:
             result = registry.execute(cloud=provider, action_name=canonical_action, target=tgt, parameters=params)
+            if isinstance(result, dict) and result.get("status") == "success":
+                intended_td = result.get("new_task_definition")
+                intended_desired = result.get("new_desired_count")
+                safety_policy.record_remediation(
+                    action=canonical_action,
+                    target=tgt,
+                    intended_task_definition=str(intended_td) if intended_td else None,
+                    intended_desired_count=int(intended_desired) if intended_desired is not None else None,
+                )
+                stabilize_timeout = float(os.getenv("ECS_STABILIZE_TIMEOUT_SECONDS", "120"))
+                if float(os.getenv("VERIFICATION_INTERVAL_SECONDS", "35")) == 0.0 and "ECS_STABILIZE_TIMEOUT_SECONDS" not in os.environ:
+                    stabilize_timeout = 0.0
+                stabilized_ok = True
+                if hasattr(provider, "wait_for_service_stable"):
+                    stability = provider.wait_for_service_stable(
+                        tgt,
+                        expected_task_definition=str(intended_td) if intended_td else None,
+                        expected_desired_count=int(intended_desired) if intended_desired is not None else None,
+                        timeout_seconds=stabilize_timeout,
+                    )
+                    result["ecs_stabilization"] = stability
+                    stabilized_ok = bool(stability.get("stable"))
+                if canonical_action == "rollback_config" and stabilized_ok and hasattr(provider, "redrive_dlq_orders"):
+                    result["dlq_redrive"] = provider.redrive_dlq_orders()
         finally:
             safety_policy.release_mutation_lock()
 

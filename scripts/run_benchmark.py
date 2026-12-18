@@ -33,12 +33,22 @@ def collect_live_aws_incidents(
     """Read actual measured incidents from DynamoDB `strandops-incidents`."""
     ddb = boto3.Session(region_name=region).resource("dynamodb")
     table = ddb.Table(incidents_table_name)
-    resp = table.scan(
-        FilterExpression="item_type = :meta",
-        ExpressionAttributeValues={":meta": "METADATA"},
-        Limit=min(limit * 3, 100),
-    )
-    items = resp.get("Items", [])
+    items: List[Dict[str, Any]] = []
+    scan_kwargs: Dict[str, Any] = {
+        "FilterExpression": "item_type = :meta",
+        "ExpressionAttributeValues": {":meta": "METADATA"},
+    }
+    while True:
+        resp = table.scan(**scan_kwargs)
+        if not isinstance(resp, dict):
+            break
+        items.extend(resp.get("Items", []))
+        last_key = resp.get("LastEvaluatedKey")
+        if not isinstance(last_key, dict) or not last_key or len(items) >= limit * 3:
+            break
+        scan_kwargs["ExclusiveStartKey"] = last_key
+    items.sort(key=lambda x: str(x.get("detected_at", "")), reverse=True)
+    items = items[:limit]
     rows: List[Dict[str, Any]] = []
     for it in items:
         rows.append({

@@ -60,6 +60,13 @@ def fetch_error_logs(service_name: str = "", limit: int = 10) -> str:
 
     if is_live:
         safety_policy.record_evidence("logs")
+        run_ids = [
+            str(entry.metadata.get("run_id"))
+            for entry in candidates
+            if isinstance(entry.metadata, dict) and entry.metadata.get("run_id")
+        ]
+        if run_ids:
+            safety_policy.record_run_ids(run_ids)
 
     logs = [l for l in candidates if l.level in _ERROR_LEVELS][-limit:]
 

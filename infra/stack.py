@@ -87,7 +87,7 @@ class StrandsOpsV2Stack(Stack):
             visibility_timeout=Duration.seconds(60),
             receive_message_wait_time=Duration.seconds(20),
             dead_letter_queue=sqs.DeadLetterQueue(
-                max_receive_count=3,
+                max_receive_count=10,
                 queue=orders_dlq,
             ),
         )
@@ -351,7 +351,13 @@ class StrandsOpsV2Stack(Stack):
         incidents_queue.grant_consume_messages(agent_task_role)
         orders_queue.grant_send_messages(agent_task_role)
         orders_queue.grant(agent_task_role, "sqs:GetQueueAttributes")
-        orders_dlq.grant(agent_task_role, "sqs:GetQueueAttributes")
+        orders_dlq.grant_consume_messages(agent_task_role)
+        orders_dlq.grant(
+            agent_task_role,
+            "sqs:GetQueueAttributes",
+            "sqs:StartMessageMoveTask",
+            "sqs:ListMessageMoveTasks",
+        )
         orders_table.grant_read_write_data(agent_task_role)
         incidents_table.grant_read_write_data(agent_task_role)
 
@@ -409,12 +415,15 @@ class StrandsOpsV2Stack(Stack):
             )
         )
 
-        bedrock_model_id = os.getenv(
-            "BEDROCK_MODEL_ID", "us.anthropic.claude-3-5-sonnet-20241022-v2:0"
+        bedrock_model_id = (
+            (os.getenv("BEDROCK_MODEL_ID") or "").strip() or "us.anthropic.claude-sonnet-4-6"
         )
-        bedrock_triage_id = os.getenv(
-            "BEDROCK_TRIAGE_MODEL_ID", "us.anthropic.claude-3-5-haiku-20241022-v1:0"
+        bedrock_triage_id = (
+            (os.getenv("BEDROCK_TRIAGE_MODEL_ID") or "").strip() or "us.anthropic.claude-haiku-4-5-20251001-v1:0"
         )
+        for _cfg_model in (bedrock_model_id, bedrock_triage_id):
+            if any(m in _cfg_model.lower() for m in ("claude-3-5", "claude-3.5", "claude-3-haiku", "claude-3-sonnet", "claude-3-opus")):
+                raise ValueError(f"Retired Bedrock model ID '{_cfg_model}' cannot be deployed to ECS.")
 
         agent_task_def = ecs.FargateTaskDefinition(
             self,
@@ -456,7 +465,8 @@ class StrandsOpsV2Stack(Stack):
                 "KNOWN_GOOD_TASK_DEFINITION_ARN": worker_task_def.task_definition_arn,
                 "APPROVED_TASK_DEFINITION_ARNS": worker_task_def.task_definition_arn,
                 "VERIFICATION_CHECKPOINTS": "3",
-                "VERIFICATION_INTERVAL_SECONDS": "15",
+                "VERIFICATION_INTERVAL_SECONDS": "35",
+                "ECS_STABILIZE_TIMEOUT_SECONDS": "120",
                 "CANARY_TIMEOUT_SECONDS": "45",
             },
         )

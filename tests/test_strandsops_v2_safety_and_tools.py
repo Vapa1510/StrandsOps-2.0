@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -97,17 +97,27 @@ def live_env(monkeypatch):
     )
 
     cw = MagicMock()
-    cw.get_metric_data.return_value = {
-        "MetricDataResults": [
-            {"Id": "orders_processed", "Values": [30.0], "Timestamps": [now]},
-            {"Id": "order_errors", "Values": [0.0], "Timestamps": [now]},
-            {"Id": "latency_avg", "Values": [120.0], "Timestamps": [now]},
-            {"Id": "latency_max", "Values": [180.0], "Timestamps": [now]},
-            {"Id": "oldest_msg_age", "Values": [2.0], "Timestamps": [now]},
-            {"Id": "ecs_cpu", "Values": [20.0], "Timestamps": [now]},
-            {"Id": "ecs_mem", "Values": [30.0], "Timestamps": [now]},
-        ]
-    }
+    _cw_calls = {"n": 0}
+
+    def _advancing_cw_metrics(**_kwargs):
+        _cw_calls["n"] += 1
+        ts = now + timedelta(seconds=60 * _cw_calls["n"])
+        return {
+            "MetricDataResults": [
+                {"Id": "orders_processed", "Values": [30.0], "Timestamps": [ts]},
+                {"Id": "order_errors", "Values": [0.0], "Timestamps": [ts]},
+                {"Id": "latency_p50", "Values": [90.0], "Timestamps": [ts]},
+                {"Id": "latency_p95", "Values": [140.0], "Timestamps": [ts]},
+                {"Id": "latency_p99", "Values": [175.0], "Timestamps": [ts]},
+                {"Id": "latency_avg", "Values": [120.0], "Timestamps": [ts]},
+                {"Id": "latency_max", "Values": [180.0], "Timestamps": [ts]},
+                {"Id": "oldest_msg_age", "Values": [2.0], "Timestamps": [ts]},
+                {"Id": "ecs_cpu", "Values": [20.0], "Timestamps": [ts]},
+                {"Id": "ecs_mem", "Values": [30.0], "Timestamps": [ts]},
+            ]
+        }
+
+    cw.get_metric_data.side_effect = _advancing_cw_metrics
     cw.describe_alarms.return_value = {
         "MetricAlarms": [{"AlarmName": "strandops-order-backlog", "StateValue": "OK", "StateReason": "OK", "StateUpdatedTimestamp": now}]
     }
@@ -267,6 +277,7 @@ def test_verify_system_recovery_live_checks_ecs_sqs_and_canary(live_env):
     assert res_fail_canary["canary_verification"]["passed"] is False
 
     # Stale/missing CW metrics -> NEVER marked healthy
+    live_env["cw"].get_metric_data.side_effect = None
     live_env["cw"].get_metric_data.return_value = {"MetricDataResults": []}
     res_stale = json.loads(verify_system_recovery("festive-order-worker", soak_checks=2))
     assert res_stale["all_recovered"] is False

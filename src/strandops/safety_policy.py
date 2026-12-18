@@ -15,11 +15,12 @@ import os
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 
-_LIVE_SUPPORTED_ACTIONS = {"scale_service", "rollback_config", "restart_service"}
+_LIVE_SUPPORTED_ACTIONS = {"scale_service", "rollback_config"}
 _SIMULATOR_ONLY_ACTIONS = {
+    "restart_service",
     "quarantine_messages",
     "drain_traffic",
     "flush_cache",
@@ -36,8 +37,15 @@ class LiveSafetyPolicy:
         self._evidence: Dict[str, float] = {}
         self._mutation_in_progress = False
         self._active_incident_lock_id: Optional[str] = None
+        self._lock_ownership_checker: Optional[Callable[[str], bool]] = None
         self._audit_log: List[Dict[str, Any]] = []
         self._last_postmortem: Optional[str] = None
+        self._last_remediation_utc: Optional[datetime] = None
+        self._last_remediation_action: Optional[str] = None
+        self._intended_task_definition: Optional[str] = None
+        self._intended_desired_count: Optional[int] = None
+        self._last_verification_result: Optional[Dict[str, Any]] = None
+        self._active_run_ids: List[str] = []
 
     def set_last_postmortem(self, markdown: Optional[str]) -> None:
         with self._lock:
@@ -54,10 +62,86 @@ class LiveSafetyPolicy:
     def clear_evidence(self) -> None:
         with self._lock:
             self._evidence.clear()
+            self._last_remediation_utc = None
+            self._last_remediation_action = None
+            self._intended_task_definition = None
+            self._intended_desired_count = None
+            self._last_verification_result = None
+            self._active_run_ids.clear()
 
-    def set_incident_lock(self, incident_id: Optional[str]) -> None:
+    def set_incident_lock(
+        self,
+        incident_id: Optional[str],
+        ownership_checker: Optional[Callable[[str], bool]] = None,
+    ) -> None:
         with self._lock:
             self._active_incident_lock_id = incident_id
+            self._lock_ownership_checker = ownership_checker if incident_id else None
+
+    def validate_active_incident_lock(self) -> tuple[bool, str]:
+        with self._lock:
+            inc_id = self._active_incident_lock_id
+            checker = self._lock_ownership_checker
+        if inc_id and checker is not None:
+            try:
+                if not bool(checker(inc_id)):
+                    return False, f"Blocked: incident lock ownership lost for '{inc_id}'."
+            except Exception as exc:
+                return False, f"Blocked: failed to validate incident lock ownership for '{inc_id}': {type(exc).__name__}"
+        return True, "Incident lock ownership valid."
+
+    def record_remediation(
+        self,
+        action: str,
+        target: str,
+        intended_task_definition: Optional[str] = None,
+        intended_desired_count: Optional[int] = None,
+        timestamp_utc: Optional[datetime] = None,
+    ) -> None:
+        with self._lock:
+            self._last_remediation_utc = timestamp_utc or datetime.now(timezone.utc)
+            self._last_remediation_action = action
+            if intended_task_definition:
+                self._intended_task_definition = intended_task_definition
+            if intended_desired_count is not None:
+                self._intended_desired_count = int(intended_desired_count)
+            # Invalidate any pre-remediation verification result
+            self._last_verification_result = None
+
+    def get_last_remediation_at(self) -> Optional[datetime]:
+        with self._lock:
+            return self._last_remediation_utc
+
+    def get_last_remediation_action(self) -> Optional[str]:
+        with self._lock:
+            return self._last_remediation_action
+
+    def get_intended_task_definition(self) -> Optional[str]:
+        with self._lock:
+            return self._intended_task_definition
+
+    def get_intended_desired_count(self) -> Optional[int]:
+        with self._lock:
+            return self._intended_desired_count
+
+    def record_verification_result(self, result: Dict[str, Any]) -> None:
+        with self._lock:
+            self._last_verification_result = dict(result)
+
+    def get_last_verification_result(self) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            return dict(self._last_verification_result) if self._last_verification_result is not None else None
+
+    def record_run_ids(self, run_ids: List[str]) -> None:
+        with self._lock:
+            for rid in run_ids:
+                clean = str(rid or "").strip()
+                if clean and not clean.startswith("canary") and clean not in self._active_run_ids:
+                    self._active_run_ids.append(clean)
+
+    def get_active_run_ids(self) -> List[str]:
+        with self._lock:
+            return list(self._active_run_ids)
 
     def acquire_mutation_lock(self) -> bool:
         with self._lock:
@@ -78,6 +162,7 @@ class LiveSafetyPolicy:
         with self._lock:
             self._audit_log.clear()
             self._last_postmortem = None
+            self._last_verification_result = None
 
     def _record_decision(self, decision: Dict[str, Any]) -> Dict[str, Any]:
         entry = {
@@ -170,7 +255,19 @@ class LiveSafetyPolicy:
                     "reason": ev_msg,
                 })
 
-        # 4. Concurrent mutation guard
+        # 4. Incident lock ownership & concurrent mutation guard
+        lock_ok, lock_msg = self.validate_active_incident_lock()
+        if not lock_ok:
+            return self._record_decision({
+                "allowed": False,
+                "status": "blocked",
+                "escalate": True,
+                "action": act,
+                "target": tgt,
+                "rule": "INCIDENT_LOCK_OWNERSHIP",
+                "reason": lock_msg,
+            })
+
         with self._lock:
             mutation_busy = self._mutation_in_progress
         if mutation_busy:
@@ -197,7 +294,7 @@ class LiveSafetyPolicy:
                 "reason": dep_info.get("error", "Unable to verify ECS service state before mutating."),
             })
 
-        if act in ("scale_service", "restart_service") and dep_info.get("deployment_in_progress"):
+        if act == "scale_service" and dep_info.get("deployment_in_progress"):
             return self._record_decision({
                 "allowed": False,
                 "status": "blocked",

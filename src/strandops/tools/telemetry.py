@@ -50,10 +50,15 @@ def inspect_telemetry(service_name: str = "") -> str:
                 "p50_latency_ms": s.p50_latency_ms,
                 "p95_latency_ms": s.p95_latency_ms,
                 "p99_latency_ms": s.p99_latency_ms,
-                "error_rate_pct": f"{s.error_rate_pct:.1f}%",
+                "latency_avg_ms": s.latency_avg_ms,
+                "latency_max_ms": s.latency_max_ms,
+                "error_rate_pct": f"{s.error_rate_pct:.1f}%" if s.error_rate_pct is not None else None,
                 "requests_per_sec": s.requests_per_sec,
-                "memory_usage_mb": f"{s.memory_usage_mb:.1f} MB",
-                "cpu_usage_pct": f"{s.cpu_usage_pct:.1f}%",
+                "memory_usage_mb": f"{s.memory_usage_mb:.1f} MB" if s.memory_usage_mb is not None else None,
+                "memory_utilization_pct": (
+                    f"{s.memory_utilization_pct:.1f}%" if s.memory_utilization_pct is not None else None
+                ),
+                "cpu_usage_pct": f"{s.cpu_usage_pct:.1f}%" if s.cpu_usage_pct is not None else None,
             })
 
         return json.dumps({

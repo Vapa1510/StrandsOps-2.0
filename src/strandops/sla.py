@@ -8,6 +8,9 @@ from __future__ import annotations
 import os
 
 
+from typing import Optional
+
+
 def max_p99_latency_ms() -> float:
     try:
         return float(os.getenv("SLA_MAX_P99_LATENCY_MS", "120"))
@@ -22,5 +25,10 @@ def max_error_rate_pct() -> float:
         return 1.0
 
 
-def is_sla_breached(error_rate_pct: float, p99_latency_ms: float) -> bool:
-    return (error_rate_pct > max_error_rate_pct()) or (p99_latency_ms > max_p99_latency_ms())
+def is_sla_breached(
+    error_rate_pct: Optional[float],
+    p99_latency_ms: Optional[float],
+) -> bool:
+    err_breached = error_rate_pct is not None and error_rate_pct > max_error_rate_pct()
+    p99_breached = p99_latency_ms is not None and p99_latency_ms > max_p99_latency_ms()
+    return err_breached or p99_breached

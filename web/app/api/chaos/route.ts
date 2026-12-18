@@ -23,7 +23,7 @@ export async function POST(req: Request) {
     }
 
     return NextResponse.json({ error: "Invalid action. Must provide 'action': 'inject' | 'reset'" }, { status: 400 });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }

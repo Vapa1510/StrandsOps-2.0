@@ -139,13 +139,13 @@ export function HeroStrip({
         <StatCard
           icon={<AlertTriangle className="w-4 h-4" />}
           value={peakErrorDisplay}
-          label="Error rate (5m)"
+          label={mode === "live" ? "Error rate (latest 60s)" : "Peak error rate"}
           tone={errorTone}
         />
         <StatCard
           icon={<Gauge className="w-4 h-4" />}
           value={maxP99Display}
-          label="Max processing latency"
+          label="P99 processing latency"
           tone={p99Tone}
         />
         <StatCard

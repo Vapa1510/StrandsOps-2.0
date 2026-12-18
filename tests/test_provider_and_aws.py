@@ -84,6 +84,7 @@ def _make_mock_session(
             "family": "festive-order-worker",
             "revision": 1,
             "taskDefinitionArn": td_arn,
+            "memory": "512",
             "containerDefinitions": [
                 {
                     "image": "123456789012.dkr.ecr.us-east-1.amazonaws.com/worker:v1",
@@ -122,6 +123,9 @@ def _make_mock_session(
         "MetricDataResults": [
             {"Id": "orders_processed", "Values": [float(processed)], "Timestamps": [now]},
             {"Id": "order_errors", "Values": [float(errors)], "Timestamps": [now]},
+            {"Id": "latency_p50", "Values": [latency_ms], "Timestamps": [now]},
+            {"Id": "latency_p95", "Values": [latency_ms], "Timestamps": [now]},
+            {"Id": "latency_p99", "Values": [latency_ms], "Timestamps": [now]},
             {"Id": "latency_avg", "Values": [latency_ms], "Timestamps": [now]},
             {"Id": "latency_max", "Values": [latency_ms], "Timestamps": [now]},
             {"Id": "oldest_msg_age", "Values": [4.0], "Timestamps": [now]},

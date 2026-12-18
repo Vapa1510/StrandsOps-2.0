@@ -106,6 +106,47 @@ class IncidentStore:
                 return False
             raise
 
+    def renew_incident_lock(self, incident_id: str, ttl_seconds: int = 300) -> bool:
+        """Renew the global active-incident lock only if this incident still owns it and it has not expired."""
+        now_epoch = int(time.time())
+        try:
+            self.table.update_item(
+                Key={"incident_id": self.LOCK_PK, "item_type": self.LOCK_SK},
+                UpdateExpression="SET expires_at = :new_exp, renewed_at = :renewed_at",
+                ConditionExpression=(
+                    "attribute_exists(incident_id) AND owner_incident_id = :owner AND expires_at >= :now"
+                ),
+                ExpressionAttributeValues={
+                    ":new_exp": now_epoch + ttl_seconds,
+                    ":renewed_at": _utc_now_iso(),
+                    ":owner": incident_id,
+                    ":now": now_epoch,
+                },
+            )
+            return True
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                return False
+            raise
+
+    def validate_incident_lock_ownership(self, incident_id: str) -> bool:
+        """Verify via consistent read that incident_id currently holds an unexpired lock."""
+        now_epoch = int(time.time())
+        resp = self.table.get_item(
+            Key={"incident_id": self.LOCK_PK, "item_type": self.LOCK_SK},
+            ConsistentRead=True,
+        )
+        item = resp.get("Item")
+        if not isinstance(item, dict):
+            return False
+        if item.get("owner_incident_id") != incident_id:
+            return False
+        try:
+            expires_at = int(item.get("expires_at", 0))
+        except (TypeError, ValueError):
+            return False
+        return expires_at >= now_epoch
+
     def release_incident_lock(self, incident_id: str) -> None:
         try:
             self.table.delete_item(
@@ -241,8 +282,19 @@ class IncidentStore:
         )
 
     def get_incident(self, incident_id: str) -> Optional[Dict[str, Any]]:
-        resp = self.table.query(KeyConditionExpression=Key("incident_id").eq(incident_id))
-        items = [from_ddb_safe(i) for i in resp.get("Items", [])]
+        raw_items: List[Dict[str, Any]] = []
+        kwargs: Dict[str, Any] = {"KeyConditionExpression": Key("incident_id").eq(incident_id)}
+        while True:
+            resp = self.table.query(**kwargs)
+            if not isinstance(resp, dict):
+                break
+            raw_items.extend(resp.get("Items", []))
+            last_key = resp.get("LastEvaluatedKey")
+            if not isinstance(last_key, dict) or not last_key:
+                break
+            kwargs["ExclusiveStartKey"] = last_key
+
+        items = [from_ddb_safe(i) for i in raw_items]
         if not items:
             return None
         meta = next((i for i in items if i.get("item_type") == "METADATA"), None)
@@ -256,11 +308,25 @@ class IncidentStore:
         return meta
 
     def list_incidents(self, limit: int = 20) -> List[Dict[str, Any]]:
-        resp = self.table.scan(
-            FilterExpression="item_type = :meta",
-            ExpressionAttributeValues={":meta": "METADATA"},
-            Limit=max(1, min(limit * 3, 200)),
-        )
-        items = [from_ddb_safe(i) for i in resp.get("Items", [])]
+        raw_items: List[Dict[str, Any]] = []
+        kwargs: Dict[str, Any] = {
+            "FilterExpression": "item_type = :meta",
+            "ExpressionAttributeValues": {":meta": "METADATA"},
+        }
+        while True:
+            resp = self.table.scan(**kwargs)
+            if not isinstance(resp, dict):
+                break
+            for item in resp.get("Items", []):
+                iid = str(item.get("incident_id", ""))
+                if iid.startswith(("SYSTEM#", "LOCK#", "IDEMPOTENCY#")):
+                    continue
+                raw_items.append(item)
+            last_key = resp.get("LastEvaluatedKey")
+            if not isinstance(last_key, dict) or not last_key:
+                break
+            kwargs["ExclusiveStartKey"] = last_key
+
+        items = [from_ddb_safe(i) for i in raw_items]
         items.sort(key=lambda x: str(x.get("detected_at", "")), reverse=True)
         return items[:limit]
