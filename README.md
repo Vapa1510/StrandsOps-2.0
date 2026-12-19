@@ -73,9 +73,9 @@ We strictly separate live AWS measurements from simulator outputs and blocked ru
 ### B. Simulated & Local Harness Results (Non-AWS)
 | Artifact / Suite | Observed Result | Scope |
 |---|---|---|
-| **Python Automated Test Suite (`pytest tests/ -q`)** | `246 passed in 67.82s` (with `CLOUD_BACKEND=simulator`, `MAX_SCALE_DELTA=5`, `JSII_RUNTIME_PACKAGE_CACHE=disabled`) | Unit, integration, safety policy, adversarial, runtime, API handler, and CDK stack AST/template checks using mocked boto3 + simulator |
-| **Next.js Typecheck & Production Build** | `npx tsc --noEmit` exit `0`; Vercel `next build` succeeded (`dpl_C4xhrsYQ5MUdz1sruiH515ToP5j3`) | Public frontend build with `NEXT_PUBLIC_API_BASE_URL` & `NEXT_PUBLIC_AWS_REGION` |
-| **Local Policy Comparison Matrix** | Generated `benchmarks/local-policy-matrix-20261219-114136.json` (`mode: "local_policy_matrix"`) | Contrasts naive queue-threshold scaling vs. StrandsOps 2.0 decision logic locally (not a live MTTR measurement) |
+| **Python Automated Test Suite (`pytest tests/ -q`)** | `246 passed` (isolated from live `.env` via `tests/conftest.py`) | Unit, integration, safety policy, adversarial, runtime, API handler, and CDK stack AST/template checks using mocked boto3 + simulator |
+| **Next.js Typecheck & Production Build** | `npx tsc --noEmit` exit `0`; Vercel `next build` succeeded (`dpl_C4xhrsYQ5MUdz1sruiH515ToP5j3`) | Public frontend build with `NEXT_PUBLIC_API_BASE_URL` & `NEXT_PUBLIC_AWS_REGION` (`next lint` prompts interactively because no `.eslintrc.json` is configured) |
+| **Local Policy Comparison Matrix** | Generated `benchmarks/local-policy-matrix-20261219-114136.json` (`mode: "local_policy_matrix"`) | Static policy-capability matrix contrasting naive queue-threshold scaling vs. StrandsOps 2.0 (not an executed runtime or live MTTR measurement) |
 | **Browser Simulator (`Simulation` mode)** | 4 interactive chaos scenarios (`poison_pill`, `connection_leak`, `circuit_breaker_trip`, `bad_deployment`) | Offline browser simulation (`web/lib/engine.ts`) |
 
 ### C. Pending / Blocked Results & Known Limitations
@@ -118,13 +118,15 @@ strandops-sre/
 
 ## 6. Quick Start & Local Verification
 
-```bash
-# Python test suite (simulator + mocked AWS)
-$env:CLOUD_BACKEND="simulator"; $env:MAX_SCALE_DELTA="5"; $env:JSII_RUNTIME_PACKAGE_CACHE="disabled"
+```powershell
+# Python test suite (isolated to simulator + mocked AWS via tests/conftest.py)
 .\.venv\Scripts\python.exe -m pytest tests/ -q
 
 # Live AWS + Bedrock preflight
 .\.venv\Scripts\python.exe scripts\aws_preflight.py --check-bedrock --check-strands
+
+# Live DynamoDB incident benchmark collector (loads .env automatically)
+.\.venv\Scripts\python.exe scripts\run_benchmark.py --live
 
 # Next.js TypeScript check
 cd web

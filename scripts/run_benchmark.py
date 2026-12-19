@@ -20,6 +20,12 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import boto3
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    pass
 
 
 BENCHMARK_DIR = Path(__file__).resolve().parent.parent / "benchmarks"

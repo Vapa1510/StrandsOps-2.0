@@ -52,10 +52,10 @@
   - Post-alarm autonomous recovery (`verify_system_recovery` 3 soak checks + synthetic `CANARY-*` `COMPLETED` order after `scale_service` or `rollback_config`) is verified only in mocked-AWS unit tests (`tests/test_release_blockers_v2.py`, `tests/test_workload_runtime_and_api.py`), pending Bedrock enablement on account `379264687588`.
 
 ### 4. Conduct a minimal real comparison between threshold-based scaling and StrandsOps
-- **Status:** **LOCAL MATRIX + LIVE SCAN RECORDED; LIVE COMPARISON BLOCKED BY BEDROCK**
+- **Status:** **STATIC POLICY MATRIX + LIVE SCAN RECORDED; LIVE COMPARISON BLOCKED BY BEDROCK**
 - **Evidence:**
-  - Executed `python scripts/run_benchmark.py --live` → `benchmarks/live-aws-benchmark-20261219-114311.json` (`mode: "live_aws"`, `incidents: []`).
-  - Executed `python scripts/run_benchmark.py` → `benchmarks/local-policy-matrix-20261219-114136.json` (`mode: "local_policy_matrix"`, explicitly labeled non-live).
+  - Executed `python scripts/run_benchmark.py --live` → `benchmarks/live-aws-benchmark-20261219-114311.json` (`mode: "live_aws"`, `incidents: []`). (Updated `scripts/run_benchmark.py` to call `load_dotenv()` so `--live` works directly when `.env` is present without manual shell env export.)
+  - Executed `python scripts/run_benchmark.py` → `benchmarks/local-policy-matrix-20261219-114136.json` (`mode: "local_policy_matrix"`). Note: `run_local_comparison_matrix()` produces a **static deterministic policy-capability table**, not an executed simulator or live MTTR benchmark.
   - Live side-by-side MTTR runs on deployed AWS (`Scenario 1` & `Scenario 2`) remain blocked until Bedrock runtime is enabled.
 
 ### 5. Separate simulated, expected and measured benchmark results
@@ -90,7 +90,7 @@
   - **Git & Local Secret Hygiene:** `Strands_ops_accessKeys.csv`, `.env`, and `cdk-outputs.json` are gitignored (`.gitignore`) and absent from `git ls-files` and `git log --all --full-history`. `git grep` for `AKIA`/`ASIA` shows only synthetic test fixtures (`AKIA1234567890ABCDEF`) in `tests/test_release_blocker_fixes.py` and `tests/test_release_blockers_v2.py` (historical commit `169fd15` had dummy placeholders removed in `1b1d125`).
   - **Vercel Public Env Vars:** Only `NEXT_PUBLIC_API_BASE_URL` and `NEXT_PUBLIC_AWS_REGION` are set; `NEXT_PUBLIC_AWS_ACCOUNT_ID` is unset, so the footer renders `Account IAM Role / STS` instead of exposing the 12-digit AWS account ID.
   - **Public API & Next.js Routes:**
-    - `POST https://3yye56mpo1.execute-api.us-east-1.amazonaws.com/dashboard` returned HTTP `404 {"message":"Not Found"}` at API Gateway (only `GET` routes are attached; Lambda `handler.py` also returns `405 MethodNotAllowed` for non-GET).
+    - `POST https://3yye56mpo1.execute-api.us-east-1.amazonaws.com/dashboard` returned HTTP `404 {"message":"Not Found"}` at API Gateway (`infra/stack.py` attaches only `GET` routes; Lambda `handler.py` also returns `405 MethodNotAllowed` in unit tests for non-GET). Additional methods (`POST /incidents`, `PUT /dashboard`, `DELETE /incidents`) were not separately probed over HTTPS.
     - `infra/api/handler.py` redacts 12-digit ARNs (`_ARN_ACCOUNT_RE`), SQS URLs (`_SQS_URL_RE`), AWS keys (`_AWS_KEY_RE`), secrets (`_AWS_SECRET_RE`), and `<script>` / `on*=` payloads.
     - `web/app/api/*` endpoints interact exclusively with the in-memory browser simulator (`web/lib/engine.ts`) and hold zero AWS SDK imports or credentials.
     - `ChaosDeck.tsx` and `ActionDrawer.tsx` disable chaos and manual remediation controls when `mode === "live"`.
@@ -101,9 +101,10 @@
 ## Automated Verification Summary
 
 - **Python Test Suite:**
-  `$env:CLOUD_BACKEND="simulator"; $env:MAX_SCALE_DELTA="5"; $env:JSII_RUNTIME_PACKAGE_CACHE="disabled"; .\.venv\Scripts\python.exe -m pytest tests/ -q`
-  → **`246 passed in 67.82s`** (note: without overriding `.env`'s `CLOUD_BACKEND=aws` and `MAX_SCALE_DELTA=3`, 4 simulator tests expecting default `MAX_SCALE_DELTA=5` fail and jsii needs `JSII_RUNTIME_PACKAGE_CACHE=disabled` in sandboxed environments).
+  `.\.venv\Scripts\python.exe -m pytest tests/ -q`
+  → **`246 passed`** (`tests/conftest.py` isolates the test session from live `.env` `CLOUD_BACKEND=aws` / `MAX_SCALE_DELTA=3` overrides and sets `JSII_RUNTIME_PACKAGE_CACHE=disabled` when unset).
 - **TypeScript Check (`web`):** `npx tsc --noEmit` → **Exit `0`**.
+- **ESLint (`web`):** `npm run lint` (`next lint`) prompts interactively because no `.eslintrc.json` is configured in `web/` (exit `1` in non-interactive runs).
 - **Production Next.js Build (Vercel):** `vercel deploy --prod --yes --cwd web` → **Succeeded (`dpl_C4xhrsYQ5MUdz1sruiH515ToP5j3`)**. (Local sandbox `npm run build` failed due to offline DNS block to `fonts.googleapis.com`.)
 
 ---

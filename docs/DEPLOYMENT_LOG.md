@@ -97,8 +97,8 @@ Stack: `StrandsOpsV2Stack` (`Project=StrandsOpsV2`, `Environment=HackathonSandbo
   - Set `NEXT_PUBLIC_API_BASE_URL=https://3yye56mpo1.execute-api.us-east-1.amazonaws.com` and `NEXT_PUBLIC_AWS_REGION=us-east-1` (`Production`).
   - Deployed `vercel deploy --prod --yes --cwd web` → `READY` (`dpl_C4xhrsYQ5MUdz1sruiH515ToP5j3`), aliased to `https://strandsops-2-0.vercel.app`.
 - **Benchmarks & Test Suite:**
-  - `scripts/run_benchmark.py --live` → `benchmarks/live-aws-benchmark-20261219-114311.json` (`incidents: []`).
-  - `scripts/run_benchmark.py` → `benchmarks/local-policy-matrix-20261219-114136.json` (`mode: "local_policy_matrix"`).
-  - `pytest tests/ -q` (with `CLOUD_BACKEND=simulator`, `MAX_SCALE_DELTA=5`, `JSII_RUNTIME_PACKAGE_CACHE=disabled`) → `246 passed in 67.82s`.
-  - `web` `npx tsc --noEmit` → Exit `0`.
+  - `scripts/run_benchmark.py --live` → `benchmarks/live-aws-benchmark-20261219-114311.json` (`incidents: []`). (Updated `scripts/run_benchmark.py` to call `load_dotenv()` automatically.)
+  - `scripts/run_benchmark.py` → `benchmarks/local-policy-matrix-20261219-114136.json` (`mode: "local_policy_matrix"`, static capability table).
+  - `.\.venv\Scripts\python.exe -m pytest tests/ -q` → `246 passed` cleanly without manual env overrides (via `tests/conftest.py` test-session isolation from live `.env`).
+  - `web` `npx tsc --noEmit` → Exit `0` (`npm run lint` prompts interactively as no `.eslintrc.json` is configured).
   - Produced final [`docs/RELEASE_READINESS_REPORT.md`](RELEASE_READINESS_REPORT.md) and updated `docs/ARCHITECTURE.md`, `README.md`, `DEMO.md`, and `VIDEO.md`.

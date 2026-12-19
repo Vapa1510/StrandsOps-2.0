@@ -50,7 +50,7 @@ flowchart TB
         Vercel["Vercel Production Frontend\nhttps://strandsops-2-0.vercel.app\nDual-Mode: Live AWS | Browser Simulation"]
     end
 
-    CLI -->|"PutItem PENDING + SendMessage"| OrdersQ
+    CLI -->|"SendMessage"| OrdersQ
     CLI -->|"PutItem PENDING"| OrdersDB
     CLI -.->|"Operator Chaos / Reset\necs:UpdateService"| Worker
 
@@ -68,21 +68,24 @@ flowchart TB
 
     IncidentsQ -->|"Poll + Visibility Extend"| Agent
     Agent -->|"Logs"| AgentLogs
-    Agent -->|"Read Metrics / Logs / SQS / ECS"| CWMetrics
+    Agent -->|"Read Metrics / Alarms"| CWMetrics
+    Agent -->|"Read Queue Depth"| OrdersQ
+    Agent -->|"DLQ Redrive\n(StartMessageMoveTask)"| OrdersDLQ
     Agent -->|"Read Logs\n[UNTRUSTED_LOG_DATA]"| WorkerLogs
     Agent <-->|"Converse / ConverseStream\n(Blocked at account level today)"| Bedrock
-    Agent -->|"Policy-gated ecs:UpdateService\n(scale [1..4] or rollback_config)\n+ Canary Order"| Worker
+    Agent -->|"Describe & Policy-gated ecs:UpdateService\n(scale [1..4] or rollback_config)"| Worker
     Agent -->|"Send Canary Order"| OrdersQ
     Agent -->|"Reconcile Orders"| OrdersDB
     Agent -->|"Heartbeat, Locks, Events,\nSafety Checks, Postmortem"| IncidentsDB
 
     Vercel -->|"HTTPS GET (CORS, no-store)"| APIGW
     APIGW --> Lambda
-    Lambda -->|"Read-only Describe / GetMetricData / Scan / Query"| Worker
-    Lambda -->|"Read-only"| OrdersQ
-    Lambda -->|"Read-only"| CWMetrics
-    Lambda -->|"Read-only"| OrdersDB
-    Lambda -->|"Read-only"| IncidentsDB
+    Lambda -->|"Read-only DescribeServices /\nDescribeTaskDefinition"| Worker
+    Lambda -->|"Read-only GetQueueAttributes"| OrdersQ
+    Lambda -->|"Read-only GetQueueAttributes"| OrdersDLQ
+    Lambda -->|"Read-only GetMetricData /\nDescribeAlarms"| CWMetrics
+    Lambda -->|"Read-only Query / Scan"| OrdersDB
+    Lambda -->|"Read-only GetItem / Query / Scan"| IncidentsDB
 ```
 
 ---
