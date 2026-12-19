@@ -87,7 +87,7 @@ Stack: `StrandsOpsV2Stack` (`Project=StrandsOpsV2`, `Environment=HackathonSandbo
 
 ---
 
-### Release Audit & Vercel Wiring (`2026-12-19T11:40Z–11:45Z`)
+### Release Audit, Vercel Wiring & Unauthenticated Browser Pass (`2026-12-19T11:40Z–12:00Z`)
 - **Bedrock Re-Check (`scripts/aws_preflight.py --check-bedrock --check-strands`):** Confirmed `sts` identity (`arn:aws:iam::379264687588:user/Strands_ops`), while `bedrock_converse`, `bedrock_triage_converse`, and `strands_roundtrip` still return `ValidationException: Operation not allowed`.
 - **Live Read-Only API Verification (`https://3yye56mpo1.execute-api.us-east-1.amazonaws.com`):**
   - `GET /health` → HTTP `200`, `read_only=true`, `mode="aws-live"`, `agent_heartbeat.status="ONLINE"` (`timestamp="2026-12-19T11:40:23.842869+00:00"`).
@@ -96,6 +96,11 @@ Stack: `StrandsOpsV2Stack` (`Project=StrandsOpsV2`, `Environment=HackathonSandbo
 - **Vercel Production Wiring (`strandsops-2-0`):**
   - Set `NEXT_PUBLIC_API_BASE_URL=https://3yye56mpo1.execute-api.us-east-1.amazonaws.com` and `NEXT_PUBLIC_AWS_REGION=us-east-1` (`Production`).
   - Deployed `vercel deploy --prod --yes --cwd web` → `READY` (`dpl_C4xhrsYQ5MUdz1sruiH515ToP5j3`), aliased to `https://strandsops-2-0.vercel.app`.
+- **Unauthenticated Browser Verification (`2026-12-19T11:59Z`, `visited_origins: https://strandsops-2-0.vercel.app`, `blocked_origins: none`):**
+  - Loaded `https://strandsops-2-0.vercel.app` anonymously without authentication (`HTTP 200`, title `StrandsOps SRE | Incident Command Center`, `0` console errors).
+  - **Live AWS mode (`Live AWS (Read-Only UI)`):** rendered `festive-order-worker` (`1 / 1 tasks`, `Matches Known-Good: YES`, `Rollout: COMPLETED`), `SQS Orders` (`Visible: 0`, `In-Flight: 0`, `DLQ: 0`), `Alarm: OK`, `StrandsOps Agent` (`Heartbeat: ONLINE` with live-updating `Last Beat` timestamps through `11:59:03` UTC), `DynamoDB Orders` (`Completed: 10`, `Pending: 0`, `Failed: 0`, `Order completion rate: 100.0%`), and honest `Data quality: stale` banner + `Unavailable` 5-minute window cards.
+  - **Security & read-only controls in browser:** footer rendered `StrandsOps 2.0 · Live AWS (Read-Only API) · Region us-east-1 · Account IAM Role / STS`; neither `379264687588` nor any `AKIA...` key appeared in `body` text or HTML; chaos/remediation mutation controls and the live agent timeline input were disabled (`Live AWS chaos controls disabled on public UI`, `No public mutations`, `Operator-only remediation`).
+  - **Simulation toggle:** clicking `Simulation` switched cleanly to `Interactive Simulator` (`0.0%` Peak error rate, `0 ms` P99, `NORMAL`, interactive Chaos lab controls), and toggling back to `Live AWS` restored `1 / 1 tasks` and `Completed: 10`.
 - **Benchmarks & Test Suite:**
   - `scripts/run_benchmark.py --live` → `benchmarks/live-aws-benchmark-20261219-114311.json` (`incidents: []`). (Updated `scripts/run_benchmark.py` to call `load_dotenv()` automatically.)
   - `scripts/run_benchmark.py` → `benchmarks/local-policy-matrix-20261219-114136.json` (`mode: "local_policy_matrix"`, static capability table).

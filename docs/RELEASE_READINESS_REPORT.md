@@ -1,6 +1,6 @@
 # StrandsOps 2.0 — Final Hackathon Release Readiness Report
 
-**Audit Date:** `2026-12-19T11:45Z`  
+**Audit Date:** `2026-12-19T12:00Z`  
 **Target AWS Stack:** `StrandsOpsV2Stack` (`us-east-1`, Account `379264687588`)  
 **Repository:** [https://github.com/Vapa1510/StrandsOps-2.0](https://github.com/Vapa1510/StrandsOps-2.0) (branch `hackathon/strandops-v2`)  
 **Public Frontend (Vercel):** [https://strandsops-2-0.vercel.app](https://strandsops-2-0.vercel.app) (`dpl_C4xhrsYQ5MUdz1sruiH515ToP5j3`)  
@@ -14,7 +14,7 @@
 | Surface / Capability | Verdict | Summary |
 |---|---|---|
 | **Deployed AWS Infrastructure & Order Pipeline** | **GO (Verified Live)** | `StrandsOpsV2Stack` deployed; `festive-order-worker` (`1/1`) & `strandsops-agent-worker` (`1/1`, `ONLINE` heartbeat) active; `baseline-verify-001` processed `10/10` orders (`100.0%`). |
-| **Read-Only Public API & Vercel Configuration** | **GO (Wired & API-Verified; Browser UI Render Unverified)** | `NEXT_PUBLIC_API_BASE_URL` and `NEXT_PUBLIC_AWS_REGION` configured on Vercel `strandsops-2-0` and redeployed (`READY`). `GET /health` (`200`), `GET /dashboard` (`200`), `POST /dashboard` (`404`) verified via `curl.exe`. Interactive browser rendering of `https://strandsops-2-0.vercel.app` was not executed from this headless CLI worker. |
+| **Read-Only Public API & Vercel Configuration** | **GO (Verified Live & In-Browser)** | `NEXT_PUBLIC_API_BASE_URL` and `NEXT_PUBLIC_AWS_REGION` configured on Vercel `strandsops-2-0` and redeployed (`READY`). `GET /health` (`200`), `GET /dashboard` (`200`), `POST /dashboard` (`404`) verified via `curl.exe`, and unauthenticated browser pass on `https://strandsops-2-0.vercel.app` (`HTTP 200`, `0` console errors) verified Live AWS rendering, read-only controls, and the Simulation toggle. |
 | **Security, Secrets & Least-Privilege Exposure** | **GO (Verified)** | `.env`, `cdk-outputs.json`, and `Strands_ops_accessKeys.csv` are gitignored and untracked; zero real keys in git history; `NEXT_PUBLIC_AWS_ACCOUNT_ID` unset on Vercel; API Gateway rejects non-GET requests (`404` edge / `405` Lambda). |
 | **Autonomous Bedrock Remediation & Live Benchmarks** | **NO-GO / BLOCKED (AWS Account Block)** | `bedrock-runtime:Converse` and `ConverseStream` return `ValidationException: Operation not allowed` on account `379264687588` (re-verified `2026-12-19T11:40Z`), blocking live LLM tool-call traces, live Scenario 1/2 runs, canary recovery after alarm, and live MTTR benchmarks. |
 
@@ -23,7 +23,7 @@
 ## Gate-by-Gate Audit Results (Items 1–10)
 
 ### 1. Verify the public frontend runs against the live AWS API
-- **Status:** **PARTIAL PASS (Vercel Wired & Deployed; Live API Verified; Headless Browser Render Pending)**
+- **Status:** **PASS (Vercel Wired, Live API Verified & Unauthenticated Browser Render Verified)**
 - **Evidence:**
   - Configured Vercel production environment variables on `vansh-agarwals-projects-8327d86e/strandsops-2-0`:
     - `NEXT_PUBLIC_API_BASE_URL=https://3yye56mpo1.execute-api.us-east-1.amazonaws.com`
@@ -33,7 +33,10 @@
     - `GET /health` → HTTP `200`, `{"status": "ok", "read_only": true, "mode": "aws-live", "agent_heartbeat": {"status": "ONLINE", "timestamp": "2026-12-19T11:40:23.842869+00:00"}}`.
     - `GET /dashboard` → HTTP `200`, `{"source": "aws-live", "read_only": true, "data_quality": "stale", "ecs": {"status": "ok", "desired_count": 1, "running_count": 1, "active_task_definition": "festive-order-worker:1", "matches_known_good": true}, "orders": {"scope": "run", "run_id": "baseline-verify-001", "pending": 0, "completed": 10, "failed": 0, "total": 10, "completion_rate_pct": 100.0}, "latest_incident": null, "recent_incidents": []}`.
   - Note on `data_quality: "stale"`: At `11:15Z` (immediately after `baseline-verify-001`), `GET /dashboard` returned `data_quality: "fresh"`. At `11:40Z` (>5 minutes idle with no new orders), `handler.py` honestly transitioned `data_quality` to `"stale"` with `null` 5-minute CloudWatch metrics rather than fabricating values.
-  - **Gap:** Interactive DOM rendering and CORS fetch inside an unauthenticated browser session on `https://strandsops-2-0.vercel.app` could not be executed from this CLI worker (no browser tool available in worker).
+  - **Unauthenticated Browser Verification (`https://strandsops-2-0.vercel.app`, `visited_origins: https://strandsops-2-0.vercel.app`, `blocked_origins: none`):**
+    - Loaded anonymously without authentication: `HTTP 200`, title `StrandsOps SRE | Incident Command Center`, `0` console errors.
+    - **Live AWS mode (`Live AWS (Read-Only UI)`):** rendered live AWS API data — `festive-order-worker`: `1 / 1 tasks`, `Matches Known-Good: YES`, `Rollout: COMPLETED`; `SQS Orders`: `Visible: 0`, `In-Flight: 0`, `DLQ: 0`; `Alarm: OK`; `StrandsOps Agent`: `Heartbeat: ONLINE` with live-updating `Last Beat` timestamps through `11:59:03` UTC; `DynamoDB Orders`: `Completed: 10`, `Pending: 0`, `Failed: 0`, `Order completion rate: 100.0%`; `Data quality: stale` banner & `Unavailable` 5-minute window cards displayed honestly.
+    - **Simulation toggle:** clicking `Simulation` switched cleanly to `Interactive Simulator` (`0.0%` Peak error rate, `0 ms` P99, `NORMAL`, interactive Chaos lab controls), and toggling back to `Live AWS` restored `1 / 1 tasks` and `Completed: 10`.
 
 ### 2. Display actual agent tool-call events and remediation progress
 - **Status:** **BLOCKED ON LIVE AWS (Account Bedrock Block); UI/API Ready & Unit-Tested**
@@ -78,11 +81,14 @@
 - **Evidence:** Replaced `github.com/Vapa1510/strandops-sre` links in `README.md` and `VIDEO.md` with `https://github.com/Vapa1510/StrandsOps-2.0` (`hackathon/strandops-v2`) and clearly distinguished `https://strandops-sre.vercel.app` (`Vapa1510/strandops-sre`) as the v1 simulation baseline.
 
 ### 9. Verify public access in an unauthenticated browser
-- **Status:** **PARTIAL / UNVERIFIED IN BROWSER**
+- **Status:** **PASS (Verified in Unauthenticated Browser)**
 - **Evidence:**
   - Verified unauthenticated HTTP `200` access to `https://3yye56mpo1.execute-api.us-east-1.amazonaws.com/health` and `/dashboard` via `curl.exe` (no auth headers).
-  - Vercel production deployment `https://strandsops-2-0.vercel.app` built and aliased cleanly (`dpl_C4xhrsYQ5MUdz1sruiH515ToP5j3`).
-  - **Unverified:** Opening `https://strandsops-2-0.vercel.app` in an unauthenticated browser (to verify CORS preflight, rendered DOM in Live AWS mode, and Simulation toggle in-browser) was not executed from this worker and must be checked manually or by a browser-capable session before final submission.
+  - Vercel production deployment `https://strandsops-2-0.vercel.app` (`dpl_C4xhrsYQ5MUdz1sruiH515ToP5j3`) verified in an unauthenticated browser session (`visited_origins: https://strandsops-2-0.vercel.app`, `blocked_origins: none`):
+    - Anonymous load returned `HTTP 200`, title `StrandsOps SRE | Incident Command Center`, and `0` console errors.
+    - **Live AWS mode (`Live AWS (Read-Only UI)`):** rendered `festive-order-worker` (`1 / 1 tasks`, `Matches Known-Good: YES`, `Rollout: COMPLETED`), `SQS Orders` (`Visible: 0`, `In-Flight: 0`, `DLQ: 0`), `Alarm: OK`, `StrandsOps Agent` (`Heartbeat: ONLINE`, live-updating `Last Beat` timestamps through `11:59:03` UTC), `DynamoDB Orders` (`Completed: 10`, `Pending: 0`, `Failed: 0`, `Order completion rate: 100.0%`), and honest `Data quality: stale` banner + `Unavailable` 5-minute window cards.
+    - **Simulation toggle:** switching to `Simulation` rendered `Interactive Simulator` (`0.0%` Peak error rate, `0 ms` P99, `NORMAL`, interactive Chaos lab controls), and switching back to `Live AWS` restored `1 / 1 tasks` and `Completed: 10`.
+    - **Security & read-only controls in browser:** footer displayed `StrandsOps 2.0 · Live AWS (Read-Only API) · Region us-east-1 · Account IAM Role / STS`; neither `379264687588` nor any `AKIA...` key appeared in `body` text or HTML; chaos/remediation mutation controls and the live agent timeline input were disabled (`Live AWS chaos controls disabled on public UI`, `No public mutations`, `Operator-only remediation`).
 
 ### 10. Check that no credentials, unsafe endpoints or sensitive operational information are exposed
 - **Status:** **PASS (Local Repo, Vercel Env, API Edge & Code Audit)**
@@ -93,7 +99,7 @@
     - `POST https://3yye56mpo1.execute-api.us-east-1.amazonaws.com/dashboard` returned HTTP `404 {"message":"Not Found"}` at API Gateway (`infra/stack.py` attaches only `GET` routes; Lambda `handler.py` also returns `405 MethodNotAllowed` in unit tests for non-GET). Additional methods (`POST /incidents`, `PUT /dashboard`, `DELETE /incidents`) were not separately probed over HTTPS.
     - `infra/api/handler.py` redacts 12-digit ARNs (`_ARN_ACCOUNT_RE`), SQS URLs (`_SQS_URL_RE`), AWS keys (`_AWS_KEY_RE`), secrets (`_AWS_SECRET_RE`), and `<script>` / `on*=` payloads.
     - `web/app/api/*` endpoints interact exclusively with the in-memory browser simulator (`web/lib/engine.ts`) and hold zero AWS SDK imports or credentials.
-    - `ChaosDeck.tsx` and `ActionDrawer.tsx` disable chaos and manual remediation controls when `mode === "live"`.
+    - `ChaosDeck.tsx` and `ActionDrawer.tsx` disable chaos and manual remediation controls when `mode === "live"` — confirmed in-browser on `https://strandsops-2-0.vercel.app` (`Live AWS chaos controls disabled on public UI`, `No public mutations`, `Operator-only remediation`, footer `Account IAM Role / STS`, and neither `379264687588` nor any `AKIA...` key present in `body` text or HTML).
   - **Live Safety Policy:** Step 14 verified `delta=5` (`MAX_SCALE_DELTA`), `restart_service` (`LIVE_ACTION_ALLOWLIST`), and unapproved task definition ARN (`APPROVED_TASK_DEFINITION_ALLOWLIST`) are deterministically blocked with zero `ecs:UpdateService` calls.
 
 ---
@@ -113,4 +119,3 @@
 
 1. **Resolve AWS Account `379264687588` Bedrock Clearance:** Follow up on AWS Support / Customer Verification until `.\.venv\Scripts\python.exe scripts\aws_preflight.py --check-bedrock --check-strands` passes `bedrock_converse` and `strands_roundtrip`.
 2. **Execute Live Chaos Scenarios & Benchmark:** Run `scripts/inject_traffic_surge.py --yes`, `scripts/reset_demo.py --yes --wait-ok`, `scripts/inject_faulty_deployment.py --yes`, and `scripts/run_benchmark.py --live` to populate real `EVENT#*`, `CANARY-*`, and CloudTrail `UpdateService` evidence.
-3. **Unauthenticated Browser Smoke Check:** Open [https://strandsops-2-0.vercel.app](https://strandsops-2-0.vercel.app) in an incognito browser to visually confirm Live AWS rendering and the Simulation toggle.

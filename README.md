@@ -69,6 +69,7 @@ We strictly separate live AWS measurements from simulator outputs and blocked ru
 | **Live Diagnostic Tools** | `inspect_telemetry`, `inspect_queue_health`, `fetch_error_logs`, `inspect_deployment_history` executed cleanly against live AWS | `docs/DEPLOYMENT_LOG.md` Step 11 |
 | **Deterministic Unsafe-Action Blocks** | `scale_service` (`delta=5`) → `blocked` (`MAX_SCALE_DELTA`); `restart_service` → `unsupported` (`LIVE_ACTION_ALLOWLIST`); unapproved rollback ARN → `blocked` (`APPROVED_TASK_DEFINITION_ALLOWLIST`); zero `ecs:UpdateService` mutations | `docs/DEPLOYMENT_LOG.md` Step 14 |
 | **Live DynamoDB Benchmark Scan** | `python scripts/run_benchmark.py --live` scanned `strandops-incidents` and recorded `incidents: []` | `benchmarks/live-aws-benchmark-20261219-114311.json` |
+| **Unauthenticated Browser UI (`strandsops-2-0.vercel.app`)** | Anonymous load `HTTP 200` (`StrandsOps SRE \| Incident Command Center`, `0` console errors); `Live AWS (Read-Only UI)` rendered `1 / 1 tasks`, `Matches Known-Good: YES`, `Rollout: COMPLETED`, `SQS Orders` (`0/0/0`), `Alarm: OK`, `Heartbeat: ONLINE` (`Last Beat` through `11:59:03` UTC), `Completed: 10` (`100.0%`), `Data quality: stale` banner & `Unavailable` 5m cards; footer `Account IAM Role / STS` with no `379264687588` or `AKIA...` in `body`/HTML and disabled chaos/remediation controls; `Simulation` toggle switched to `Interactive Simulator` (`0.0%`, `0 ms`, `NORMAL`) and restored `Live AWS` (`1 / 1 tasks`, `Completed: 10`) | Unauthenticated browser session (`visited_origins: https://strandsops-2-0.vercel.app`, `blocked_origins: none`) |
 
 ### B. Simulated & Local Harness Results (Non-AWS)
 | Artifact / Suite | Observed Result | Scope |
@@ -84,7 +85,6 @@ We strictly separate live AWS measurements from simulator outputs and blocked ru
   - Live Bedrock agent tool-call timelines (`EVENT#*` records in `strandops-incidents`)
   - Live autonomous Scenario 1 scale-out (`inject_traffic_surge.py`) and Scenario 2 rollback (`inject_faulty_deployment.py`) with CloudTrail `UpdateService` IDs and post-remediation `CANARY-*` `COMPLETED` order proof
   - Live side-by-side MTTR benchmark comparing threshold-based scaling vs. StrandsOps 2.0
-- **Browser Verification Note:** Vercel production deployment (`dpl_C4xhrsYQ5MUdz1sruiH515ToP5j3`) succeeded and live API Gateway endpoints (`GET /health`, `GET /dashboard`) were verified via `curl.exe`, while interactive unauthenticated browser rendering of `https://strandsops-2-0.vercel.app` should be confirmed in a browser session (documented in [`docs/RELEASE_READINESS_REPORT.md`](docs/RELEASE_READINESS_REPORT.md)).
 
 ---
 
