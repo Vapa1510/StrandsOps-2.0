@@ -6,7 +6,7 @@ Built with the [Strands Agents SDK](https://strandsagents.com), **Amazon Bedrock
 
 | Surface / Resource | Details |
 |---|---|
-| **StrandsOps 2.0 Repository** | [github.com/Vapa1510/StrandsOps-2.0](https://github.com/Vapa1510/StrandsOps-2.0) (`hackathon/strandops-v2`) |
+| **StrandsOps 2.0 Repository** | [github.com/Vapa1510/StrandsOps-2.0](https://github.com/Vapa1510/StrandsOps-2.0) (`main`) |
 | **StrandsOps 2.0 Public Dashboard (Vercel)** | [https://strandsops-2-0.vercel.app](https://strandsops-2-0.vercel.app) (**Live AWS Read-Only** + **Simulation** toggle) |
 | **Deployed Read-Only AWS API (`us-east-1`)** | [https://3yye56mpo1.execute-api.us-east-1.amazonaws.com](https://3yye56mpo1.execute-api.us-east-1.amazonaws.com) (`/health`, `/dashboard`, `/incidents`) |
 | **Previous v1 Simulation Baseline (Separate Repo)** | [`Vapa1510/strandops-sre`](https://github.com/Vapa1510/strandops-sre) · [https://strandops-sre.vercel.app](https://strandops-sre.vercel.app) (in-memory browser simulation only) |

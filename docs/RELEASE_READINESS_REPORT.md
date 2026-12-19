@@ -2,7 +2,7 @@
 
 **Audit Date:** `2026-12-19T12:00Z`  
 **Target AWS Stack:** `StrandsOpsV2Stack` (`us-east-1`, Account `379264687588`)  
-**Repository:** [https://github.com/Vapa1510/StrandsOps-2.0](https://github.com/Vapa1510/StrandsOps-2.0) (branch `hackathon/strandops-v2`)  
+**Repository:** [https://github.com/Vapa1510/StrandsOps-2.0](https://github.com/Vapa1510/StrandsOps-2.0) (branch `main`)  
 **Public Frontend (Vercel):** [https://strandsops-2-0.vercel.app](https://strandsops-2-0.vercel.app) (`dpl_C4xhrsYQ5MUdz1sruiH515ToP5j3`)  
 **Read-Only AWS API:** [https://3yye56mpo1.execute-api.us-east-1.amazonaws.com](https://3yye56mpo1.execute-api.us-east-1.amazonaws.com)  
 **Feature Freeze Status:** **FROZEN** — no new features, services, or UI redesigns; only audit verification, Vercel environment wiring, documentation/diagram updates, and release reporting performed.
@@ -78,7 +78,7 @@
 
 ### 8. Correct old repository links and clearly distinguish the previous simulation demo
 - **Status:** **PASS**
-- **Evidence:** Replaced `github.com/Vapa1510/strandops-sre` links in `README.md` and `VIDEO.md` with `https://github.com/Vapa1510/StrandsOps-2.0` (`hackathon/strandops-v2`) and clearly distinguished `https://strandops-sre.vercel.app` (`Vapa1510/strandops-sre`) as the v1 simulation baseline.
+- **Evidence:** Replaced `github.com/Vapa1510/strandops-sre` links in `README.md` and `VIDEO.md` with `https://github.com/Vapa1510/StrandsOps-2.0` (`main`) and clearly distinguished `https://strandops-sre.vercel.app` (`Vapa1510/strandops-sre`) as the v1 simulation baseline.
 
 ### 9. Verify public access in an unauthenticated browser
 - **Status:** **PASS (Verified in Unauthenticated Browser)**

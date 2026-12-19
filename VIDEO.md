@@ -2,7 +2,7 @@
 
 > **Target Duration:** 3:00  
 > **Project:** StrandsOps 2.0 — Autonomous Reliability Agent for Festive Commerce on AWS  
-> **Repository:** [https://github.com/Vapa1510/StrandsOps-2.0](https://github.com/Vapa1510/StrandsOps-2.0) (`hackathon/strandops-v2`)  
+> **Repository:** [https://github.com/Vapa1510/StrandsOps-2.0](https://github.com/Vapa1510/StrandsOps-2.0) (`main`)  
 > **Public Dashboard (v2):** [https://strandsops-2-0.vercel.app](https://strandsops-2-0.vercel.app)  
 > **Read-Only AWS API (`us-east-1`):** [https://3yye56mpo1.execute-api.us-east-1.amazonaws.com](https://3yye56mpo1.execute-api.us-east-1.amazonaws.com)  
 > **Previous v1 Simulation Baseline:** [https://strandops-sre.vercel.app](https://strandops-sre.vercel.app) ([`Vapa1510/strandops-sre`](https://github.com/Vapa1510/strandops-sre))

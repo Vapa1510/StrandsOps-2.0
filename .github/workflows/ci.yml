@@ -2,9 +2,9 @@ name: StrandsOps 2.0 CI
 
 on:
   push:
-    branches: ["main", "hackathon/strandops-v2"]
+    branches: ["main"]
   pull_request:
-    branches: ["main", "hackathon/strandops-v2"]
+    branches: ["main"]
 
 jobs:
   python-tests:

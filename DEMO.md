@@ -7,7 +7,7 @@
   - `GET /health`
   - `GET /dashboard`
   - `GET /incidents`
-- **StrandsOps 2.0 Repository:** [https://github.com/Vapa1510/StrandsOps-2.0](https://github.com/Vapa1510/StrandsOps-2.0) (`hackathon/strandops-v2`)
+- **StrandsOps 2.0 Repository:** [https://github.com/Vapa1510/StrandsOps-2.0](https://github.com/Vapa1510/StrandsOps-2.0) (`main`)
 - **v1 Simulation Baseline (Separate Previous Demo):** [https://strandops-sre.vercel.app](https://strandops-sre.vercel.app) ([`Vapa1510/strandops-sre`](https://github.com/Vapa1510/strandops-sre))
 
 ---
