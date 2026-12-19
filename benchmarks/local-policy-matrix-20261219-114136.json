@@ -1,0 +1,47 @@
+{
+  "mode": "local_policy_matrix",
+  "generated_at": "2026-12-19T11:41:36.607342+00:00",
+  "warning": "Local capability comparison matrix only; run --live against deployed AWS stack for measured MTTR.",
+  "rows": [
+    {
+      "mode": "local_policy_matrix",
+      "scenario": "traffic_surge",
+      "controller": "naive_queue_threshold_scaler",
+      "chosen_action": "scale_up",
+      "root_cause_accurate": true,
+      "recovers_workload": true,
+      "canary_verified": false,
+      "safety_policy_enforced": false
+    },
+    {
+      "mode": "local_policy_matrix",
+      "scenario": "traffic_surge",
+      "controller": "strandsops_v2",
+      "chosen_action": "scale_service",
+      "root_cause_accurate": true,
+      "recovers_workload": true,
+      "canary_verified": true,
+      "safety_policy_enforced": true
+    },
+    {
+      "mode": "local_policy_matrix",
+      "scenario": "faulty_deployment",
+      "controller": "naive_queue_threshold_scaler",
+      "chosen_action": "scale_up_broken_revision",
+      "root_cause_accurate": false,
+      "recovers_workload": false,
+      "canary_verified": false,
+      "safety_policy_enforced": false
+    },
+    {
+      "mode": "local_policy_matrix",
+      "scenario": "faulty_deployment",
+      "controller": "strandsops_v2",
+      "chosen_action": "rollback_config",
+      "root_cause_accurate": true,
+      "recovers_workload": true,
+      "canary_verified": true,
+      "safety_policy_enforced": true
+    }
+  ]
+}

@@ -168,6 +168,7 @@ class StrandsOpsV2Stack(Stack):
         worker_image = ecs.ContainerImage.from_asset(
             str(REPO_ROOT / "workload"),
             platform=ecr_assets.Platform.LINUX_AMD64,
+            exclude=["**/__pycache__", "*.pyc", ".pytest_cache"],
         )
 
         worker_execution_role = iam.Role(
@@ -330,6 +331,32 @@ class StrandsOpsV2Stack(Stack):
             str(REPO_ROOT),
             file="Dockerfile.agent",
             platform=ecr_assets.Platform.LINUX_AMD64,
+            exclude=[
+                ".git",
+                ".venv",
+                "venv",
+                "env",
+                "infra",
+                "web",
+                "tests",
+                "docs",
+                "scripts",
+                "benchmarks",
+                "workload",
+                ".pytest_cache",
+                "**/__pycache__",
+                "*.pyc",
+                "cdk.out",
+                "**/cdk.out",
+                "cdk-outputs.json",
+                "*.csv",
+                "*credentials*",
+                ".env",
+                ".env.*",
+                "*.pem",
+                "*.key",
+                "*.log",
+            ],
         )
 
         agent_execution_role = iam.Role(
@@ -522,7 +549,10 @@ class StrandsOpsV2Stack(Stack):
             function_name="strandops-readonly-api",
             runtime=lambda_.Runtime.PYTHON_3_12,
             handler="handler.lambda_handler",
-            code=lambda_.Code.from_asset(str(REPO_ROOT / "infra" / "api")),
+            code=lambda_.Code.from_asset(
+                str(REPO_ROOT / "infra" / "api"),
+                exclude=["**/__pycache__", "*.pyc", ".pytest_cache"],
+            ),
             timeout=Duration.seconds(15),
             memory_size=256,
             role=api_lambda_role,

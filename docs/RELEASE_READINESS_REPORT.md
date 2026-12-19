@@ -1,0 +1,115 @@
+# StrandsOps 2.0 — Final Hackathon Release Readiness Report
+
+**Audit Date:** `2026-12-19T11:45Z`  
+**Target AWS Stack:** `StrandsOpsV2Stack` (`us-east-1`, Account `379264687588`)  
+**Repository:** [https://github.com/Vapa1510/StrandsOps-2.0](https://github.com/Vapa1510/StrandsOps-2.0) (branch `hackathon/strandops-v2`)  
+**Public Frontend (Vercel):** [https://strandsops-2-0.vercel.app](https://strandsops-2-0.vercel.app) (`dpl_C4xhrsYQ5MUdz1sruiH515ToP5j3`)  
+**Read-Only AWS API:** [https://3yye56mpo1.execute-api.us-east-1.amazonaws.com](https://3yye56mpo1.execute-api.us-east-1.amazonaws.com)  
+**Feature Freeze Status:** **FROZEN** — no new features, services, or UI redesigns; only audit verification, Vercel environment wiring, documentation/diagram updates, and release reporting performed.
+
+---
+
+## Executive Verdict
+
+| Surface / Capability | Verdict | Summary |
+|---|---|---|
+| **Deployed AWS Infrastructure & Order Pipeline** | **GO (Verified Live)** | `StrandsOpsV2Stack` deployed; `festive-order-worker` (`1/1`) & `strandsops-agent-worker` (`1/1`, `ONLINE` heartbeat) active; `baseline-verify-001` processed `10/10` orders (`100.0%`). |
+| **Read-Only Public API & Vercel Configuration** | **GO (Wired & API-Verified; Browser UI Render Unverified)** | `NEXT_PUBLIC_API_BASE_URL` and `NEXT_PUBLIC_AWS_REGION` configured on Vercel `strandsops-2-0` and redeployed (`READY`). `GET /health` (`200`), `GET /dashboard` (`200`), `POST /dashboard` (`404`) verified via `curl.exe`. Interactive browser rendering of `https://strandsops-2-0.vercel.app` was not executed from this headless CLI worker. |
+| **Security, Secrets & Least-Privilege Exposure** | **GO (Verified)** | `.env`, `cdk-outputs.json`, and `Strands_ops_accessKeys.csv` are gitignored and untracked; zero real keys in git history; `NEXT_PUBLIC_AWS_ACCOUNT_ID` unset on Vercel; API Gateway rejects non-GET requests (`404` edge / `405` Lambda). |
+| **Autonomous Bedrock Remediation & Live Benchmarks** | **NO-GO / BLOCKED (AWS Account Block)** | `bedrock-runtime:Converse` and `ConverseStream` return `ValidationException: Operation not allowed` on account `379264687588` (re-verified `2026-12-19T11:40Z`), blocking live LLM tool-call traces, live Scenario 1/2 runs, canary recovery after alarm, and live MTTR benchmarks. |
+
+---
+
+## Gate-by-Gate Audit Results (Items 1–10)
+
+### 1. Verify the public frontend runs against the live AWS API
+- **Status:** **PARTIAL PASS (Vercel Wired & Deployed; Live API Verified; Headless Browser Render Pending)**
+- **Evidence:**
+  - Configured Vercel production environment variables on `vansh-agarwals-projects-8327d86e/strandsops-2-0`:
+    - `NEXT_PUBLIC_API_BASE_URL=https://3yye56mpo1.execute-api.us-east-1.amazonaws.com`
+    - `NEXT_PUBLIC_AWS_REGION=us-east-1`
+  - Redeployed production build (`vercel deploy --prod --yes --cwd web`) → `READY`, aliased to `https://strandsops-2-0.vercel.app` (`dpl_C4xhrsYQ5MUdz1sruiH515ToP5j3`).
+  - Verified live upstream endpoints via `curl.exe` at `2026-12-19T11:40Z`:
+    - `GET /health` → HTTP `200`, `{"status": "ok", "read_only": true, "mode": "aws-live", "agent_heartbeat": {"status": "ONLINE", "timestamp": "2026-12-19T11:40:23.842869+00:00"}}`.
+    - `GET /dashboard` → HTTP `200`, `{"source": "aws-live", "read_only": true, "data_quality": "stale", "ecs": {"status": "ok", "desired_count": 1, "running_count": 1, "active_task_definition": "festive-order-worker:1", "matches_known_good": true}, "orders": {"scope": "run", "run_id": "baseline-verify-001", "pending": 0, "completed": 10, "failed": 0, "total": 10, "completion_rate_pct": 100.0}, "latest_incident": null, "recent_incidents": []}`.
+  - Note on `data_quality: "stale"`: At `11:15Z` (immediately after `baseline-verify-001`), `GET /dashboard` returned `data_quality: "fresh"`. At `11:40Z` (>5 minutes idle with no new orders), `handler.py` honestly transitioned `data_quality` to `"stale"` with `null` 5-minute CloudWatch metrics rather than fabricating values.
+  - **Gap:** Interactive DOM rendering and CORS fetch inside an unauthenticated browser session on `https://strandsops-2-0.vercel.app` could not be executed from this CLI worker (no browser tool available in worker).
+
+### 2. Display actual agent tool-call events and remediation progress
+- **Status:** **BLOCKED ON LIVE AWS (Account Bedrock Block); UI/API Ready & Unit-Tested**
+- **Evidence:**
+  - `web/components/AgentConsole.tsx` renders `liveIncident.events` (`DETECT`, `DIAGNOSE`, `SAFETY_CHECK`, `REMEDIATE`, `VERIFY`, `ERROR`) from DynamoDB `strandops-incidents`.
+  - Live diagnostic tools (`inspect_telemetry`, `inspect_queue_health`, `fetch_error_logs`, `inspect_deployment_history`) succeeded against live AWS (`docs/DEPLOYMENT_LOG.md` Step 11).
+  - Re-ran `scripts/aws_preflight.py --check-bedrock --check-strands` at `2026-12-19T11:40Z`:
+    - `us.anthropic.claude-sonnet-4-6` (`Converse` & `ConverseStream`): `ValidationException: Operation not allowed`
+    - `us.anthropic.claude-haiku-4-5-20251001-v1:0` (`Converse`): `ValidationException: Operation not allowed`
+  - Consequently, `strandops-incidents` currently holds `0` live incidents (`latest_incident: null`, `GET /incidents` `count=0`).
+
+### 3. Show real business impact, verified canary completion and recovered orders
+- **Status:** **BASELINE VERIFIED LIVE; AUTONOMOUS RECOVERY CANARY BLOCKED BY BEDROCK**
+- **Evidence:**
+  - Measured live baseline (`baseline-verify-001`, `2026-12-19T11:13Z`): `10` orders submitted (`total_value_inr=61,280`, `elapsed_seconds=11.48s`), `10/10` `COMPLETED` in DynamoDB `strandops-orders`, `0` failed, `0` pending, `100.0%` completion rate, `P50=450.27ms`, `P95=450.34ms`, `P99=450.34ms`.
+  - Post-alarm autonomous recovery (`verify_system_recovery` 3 soak checks + synthetic `CANARY-*` `COMPLETED` order after `scale_service` or `rollback_config`) is verified only in mocked-AWS unit tests (`tests/test_release_blockers_v2.py`, `tests/test_workload_runtime_and_api.py`), pending Bedrock enablement on account `379264687588`.
+
+### 4. Conduct a minimal real comparison between threshold-based scaling and StrandsOps
+- **Status:** **LOCAL MATRIX + LIVE SCAN RECORDED; LIVE COMPARISON BLOCKED BY BEDROCK**
+- **Evidence:**
+  - Executed `python scripts/run_benchmark.py --live` → `benchmarks/live-aws-benchmark-20261219-114311.json` (`mode: "live_aws"`, `incidents: []`).
+  - Executed `python scripts/run_benchmark.py` → `benchmarks/local-policy-matrix-20261219-114136.json` (`mode: "local_policy_matrix"`, explicitly labeled non-live).
+  - Live side-by-side MTTR runs on deployed AWS (`Scenario 1` & `Scenario 2`) remain blocked until Bedrock runtime is enabled.
+
+### 5. Separate simulated, expected and measured benchmark results
+- **Status:** **PASS**
+- **Evidence:** `README.md`, `DEMO.md`, `VIDEO.md`, and this report explicitly segregate:
+  1. **Measured Live AWS Results** (`baseline-verify-001`, `GET /health`, `GET /dashboard`, Step 11 tool outputs, Step 14 blocked unsafe actions, `live-aws-benchmark-20261219-114311.json`),
+  2. **Simulated / Local Harness Results** (`246` passing `pytest` tests, `local-policy-matrix-20261219-114136.json`, browser `Simulation` mode), and
+  3. **Pending / Blocked Live Bedrock Runs** (Scenario 1 & 2 autonomous agent remediations).
+
+### 6. Generate a final architecture diagram reflecting the deployed infrastructure
+- **Status:** **PASS**
+- **Evidence:** Updated [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) with a Mermaid flowchart matching `StrandsOpsV2Stack` (`infra/stack.py`): 2-AZ public-subnet VPC (0 NAT), `strandops-festive-orders` + DLQ, `festive-order-worker`, `strandops-orders` + GSIs, CloudWatch `/strandops/order-worker` & `StrandsOps/FestiveOrders`, `strandops-order-backlog` & `strandops-order-errors`, EventBridge `strandops-backlog-alarm-to-sqs`, `strandops-incidents` + DLQ, `strandsops-agent-worker`, Bedrock, `strandops-incidents` table, API Gateway `3yye56mpo1` + `strandops-readonly-api` Lambda, and Vercel `https://strandsops-2-0.vercel.app`.
+
+### 7. Update `README.md`, `DEMO.md` and `VIDEO.md`
+- **Status:** **PASS**
+- **Evidence:** All three documents updated with working v2 URLs (`https://strandsops-2-0.vercel.app`, `https://3yye56mpo1.execute-api.us-east-1.amazonaws.com`), actual AWS services, measured results, known Bedrock limitation, new contributions table, and a concise 3-minute demonstration script in `VIDEO.md`.
+
+### 8. Correct old repository links and clearly distinguish the previous simulation demo
+- **Status:** **PASS**
+- **Evidence:** Replaced `github.com/Vapa1510/strandops-sre` links in `README.md` and `VIDEO.md` with `https://github.com/Vapa1510/StrandsOps-2.0` (`hackathon/strandops-v2`) and clearly distinguished `https://strandops-sre.vercel.app` (`Vapa1510/strandops-sre`) as the v1 simulation baseline.
+
+### 9. Verify public access in an unauthenticated browser
+- **Status:** **PARTIAL / UNVERIFIED IN BROWSER**
+- **Evidence:**
+  - Verified unauthenticated HTTP `200` access to `https://3yye56mpo1.execute-api.us-east-1.amazonaws.com/health` and `/dashboard` via `curl.exe` (no auth headers).
+  - Vercel production deployment `https://strandsops-2-0.vercel.app` built and aliased cleanly (`dpl_C4xhrsYQ5MUdz1sruiH515ToP5j3`).
+  - **Unverified:** Opening `https://strandsops-2-0.vercel.app` in an unauthenticated browser (to verify CORS preflight, rendered DOM in Live AWS mode, and Simulation toggle in-browser) was not executed from this worker and must be checked manually or by a browser-capable session before final submission.
+
+### 10. Check that no credentials, unsafe endpoints or sensitive operational information are exposed
+- **Status:** **PASS (Local Repo, Vercel Env, API Edge & Code Audit)**
+- **Evidence:**
+  - **Git & Local Secret Hygiene:** `Strands_ops_accessKeys.csv`, `.env`, and `cdk-outputs.json` are gitignored (`.gitignore`) and absent from `git ls-files` and `git log --all --full-history`. `git grep` for `AKIA`/`ASIA` shows only synthetic test fixtures (`AKIA1234567890ABCDEF`) in `tests/test_release_blocker_fixes.py` and `tests/test_release_blockers_v2.py` (historical commit `169fd15` had dummy placeholders removed in `1b1d125`).
+  - **Vercel Public Env Vars:** Only `NEXT_PUBLIC_API_BASE_URL` and `NEXT_PUBLIC_AWS_REGION` are set; `NEXT_PUBLIC_AWS_ACCOUNT_ID` is unset, so the footer renders `Account IAM Role / STS` instead of exposing the 12-digit AWS account ID.
+  - **Public API & Next.js Routes:**
+    - `POST https://3yye56mpo1.execute-api.us-east-1.amazonaws.com/dashboard` returned HTTP `404 {"message":"Not Found"}` at API Gateway (only `GET` routes are attached; Lambda `handler.py` also returns `405 MethodNotAllowed` for non-GET).
+    - `infra/api/handler.py` redacts 12-digit ARNs (`_ARN_ACCOUNT_RE`), SQS URLs (`_SQS_URL_RE`), AWS keys (`_AWS_KEY_RE`), secrets (`_AWS_SECRET_RE`), and `<script>` / `on*=` payloads.
+    - `web/app/api/*` endpoints interact exclusively with the in-memory browser simulator (`web/lib/engine.ts`) and hold zero AWS SDK imports or credentials.
+    - `ChaosDeck.tsx` and `ActionDrawer.tsx` disable chaos and manual remediation controls when `mode === "live"`.
+  - **Live Safety Policy:** Step 14 verified `delta=5` (`MAX_SCALE_DELTA`), `restart_service` (`LIVE_ACTION_ALLOWLIST`), and unapproved task definition ARN (`APPROVED_TASK_DEFINITION_ALLOWLIST`) are deterministically blocked with zero `ecs:UpdateService` calls.
+
+---
+
+## Automated Verification Summary
+
+- **Python Test Suite:**
+  `$env:CLOUD_BACKEND="simulator"; $env:MAX_SCALE_DELTA="5"; $env:JSII_RUNTIME_PACKAGE_CACHE="disabled"; .\.venv\Scripts\python.exe -m pytest tests/ -q`
+  → **`246 passed in 67.82s`** (note: without overriding `.env`'s `CLOUD_BACKEND=aws` and `MAX_SCALE_DELTA=3`, 4 simulator tests expecting default `MAX_SCALE_DELTA=5` fail and jsii needs `JSII_RUNTIME_PACKAGE_CACHE=disabled` in sandboxed environments).
+- **TypeScript Check (`web`):** `npx tsc --noEmit` → **Exit `0`**.
+- **Production Next.js Build (Vercel):** `vercel deploy --prod --yes --cwd web` → **Succeeded (`dpl_C4xhrsYQ5MUdz1sruiH515ToP5j3`)**. (Local sandbox `npm run build` failed due to offline DNS block to `fonts.googleapis.com`.)
+
+---
+
+## Next Action Required to Reach Full Autonomous Live GO
+
+1. **Resolve AWS Account `379264687588` Bedrock Clearance:** Follow up on AWS Support / Customer Verification until `.\.venv\Scripts\python.exe scripts\aws_preflight.py --check-bedrock --check-strands` passes `bedrock_converse` and `strands_roundtrip`.
+2. **Execute Live Chaos Scenarios & Benchmark:** Run `scripts/inject_traffic_surge.py --yes`, `scripts/reset_demo.py --yes --wait-ok`, `scripts/inject_faulty_deployment.py --yes`, and `scripts/run_benchmark.py --live` to populate real `EVENT#*`, `CANARY-*`, and CloudTrail `UpdateService` evidence.
+3. **Unauthenticated Browser Smoke Check:** Open [https://strandsops-2-0.vercel.app](https://strandsops-2-0.vercel.app) in an incognito browser to visually confirm Live AWS rendering and the Simulation toggle.

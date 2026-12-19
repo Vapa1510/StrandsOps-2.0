@@ -54,3 +54,10 @@ htmlcov/
 *~
 .DS_Store
 Thumbs.db
+
+# AWS CDK build/deploy artifacts
+cdk.out/
+infra/cdk.out/
+cdk.context.json
+infra/cdk.context.json
+cdk-outputs.json
