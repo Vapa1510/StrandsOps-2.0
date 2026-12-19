@@ -104,14 +104,34 @@
 
 ---
 
-## Automated Verification Summary
+## Automated & Live Medium-Risk Verification Summary
 
-- **Python Test Suite:**
+- **Python Unit & Integration Suite:**
   `.\.venv\Scripts\python.exe -m pytest tests/ -q`
-  → **`246 passed`** (`tests/conftest.py` isolates the test session from live `.env` `CLOUD_BACKEND=aws` / `MAX_SCALE_DELTA=3` overrides and sets `JSII_RUNTIME_PACKAGE_CACHE=disabled` when unset).
+  → **`250 passed, 6 skipped`** (unit/simulator/safety/API/lock-recovery tests isolated from live `.env` via `tests/conftest.py`; opt-in `live_aws` tests skipped by default).
+- **Live AWS End-to-End Smoke Suite (`RUN_LIVE_AWS_TESTS=1`):**
+  `.\.venv\Scripts\python.exe -m pytest tests\test_live_aws_smoke.py -v`
+  → **`6 passed in 98.60s`** against deployed `StrandsOpsV2Stack` (`us-east-1`):
+  1. ECS `festive-order-worker` & `strandsops-agent-worker` `ACTIVE`/`running>=1` + DynamoDB `SYSTEM#HEARTBEAT` `ONLINE`.
+  2. Live 5-order SQS → Worker → DynamoDB end-to-end reconciliation (`5/5 COMPLETED`) + `LiveAWSProvider` deployment history.
+  3. `LiveSafetyPolicy` blocks cold mutation (`FRESH_EVIDENCE_REQUIRED`), `delta=5` (`MAX_SCALE_DELTA=3`), `restart_service` (`LIVE_ACTION_ALLOWLIST`), and unapproved ARN (`APPROVED_TASK_DEFINITION_ALLOWLIST`).
+  4. Live DynamoDB isolated `IncidentStore` idempotency lifecycle (`IN_PROGRESS` crash takeover → `RESOLVED` duplicate suppression → test key cleanup).
+  5. Live read-only API checks (`GET /health`, `GET /dashboard` zero `379264687588`, `?limit=99999` clamped `<= 50`, `POST`/`PUT`/`DELETE`/`PATCH` rejected, XSS ID rejected).
+  6. Live API rate-limit / concurrency shedding burst (`45` concurrent `GET /health` requests across 20 workers shed excess via `503`/`429` while recovery after `1.5s` returned `200`).
+- **Sustained Workload, Repeated Failures & Threshold Calibration (`scripts/validate_workload_and_thresholds.py --yes`):**
+  - Report: [`benchmarks/workload-validation-20261219-124530.json`](../benchmarks/workload-validation-20261219-124530.json)
+  - Sustained load (`sustained-9b55d0b7`): `65/65` (`100%`) unique orders `COMPLETED` in `90.76s` (`0.72 orders/sec` end-to-end effective single-worker throughput including SQS/DDB/CW round-trips; worker latency `P50=450.25ms`, `P95=450.26ms`, `P99=450.26ms`).
+  - Empirical threshold validation: `MAX_WORKER_COUNT=4` projects `2.88 orders/sec` cluster capacity; `VERIFICATION_CHECKPOINTS=3` × `VERIFICATION_INTERVAL_SECONDS=35s` spans `70.0s >= 60s` CloudWatch period.
+  - Controlled repeated failures (`repeat-fail-7fca52f0`): `3` malformed payloads retried twice each (`6` `ValueError` attempts in `/strandops/order-worker`, `OrderProcessingErrors=6.0` in CloudWatch, safely below alarm threshold `10`), then cleaned cleanly.
+- **Agent Termination / Crash Lock Recovery & API Guards (`tests/test_lock_recovery_and_idempotency.py`):**
+  - Fixed a real idempotency recovery gap where mid-remediation `SIGTERM` or crash exceptions left `IDEMPOTENCY#<key>` active and caused redelivered messages to drop as `deduplicated` (`src/strandops/runtime/incident_store.py`, `src/strandops/runtime/incident_worker.py`).
+  - Verified **`4 passed`** for `SIGTERM` redelivery, expired lock + `IN_PROGRESS` crash takeover, exception cleanup, and `infra/api/handler.py` pagination (`MAX_DDB_SCAN_PAGES=10`) & path/body/query bounds.
+- **CI & Vercel GitHub Status Fix:**
+  - Configured Vercel project `strandsops-2-0` (`prj_7Y7X0tN02fsBwnYUq1COKeosuUpy`) `rootDirectory="web"` (resolving the GitHub auto-deploy build error where Vercel previously cloned repo root `.`).
+  - Added [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) for Python tests + Next.js typecheck & build.
 - **TypeScript Check (`web`):** `npx tsc --noEmit` → **Exit `0`**.
 - **ESLint (`web`):** `npm run lint` (`next lint`) prompts interactively because no `.eslintrc.json` is configured in `web/` (exit `1` in non-interactive runs).
-- **Production Next.js Build (Vercel):** `vercel deploy --prod --yes --cwd web` → **Succeeded (`dpl_C4xhrsYQ5MUdz1sruiH515ToP5j3`)**. (Local sandbox `npm run build` failed due to offline DNS block to `fonts.googleapis.com`.)
+- **Production Next.js Build (Vercel):** `vercel deploy --prod --yes --cwd web` → **Succeeded (`dpl_2ga7AFdEVcTr2qKXhUzC1phdXYWX`)**.
 
 ---
 
@@ -119,3 +139,4 @@
 
 1. **Resolve AWS Account `379264687588` Bedrock Clearance:** Follow up on AWS Support / Customer Verification until `.\.venv\Scripts\python.exe scripts\aws_preflight.py --check-bedrock --check-strands` passes `bedrock_converse` and `strands_roundtrip`.
 2. **Execute Live Chaos Scenarios & Benchmark:** Run `scripts/inject_traffic_surge.py --yes`, `scripts/reset_demo.py --yes --wait-ok`, `scripts/inject_faulty_deployment.py --yes`, and `scripts/run_benchmark.py --live` to populate real `EVENT#*`, `CANARY-*`, and CloudTrail `UpdateService` evidence.
+3. **(Optional) Deploy Hardened Lambda Bounds:** `infra/api/handler.py` includes new defensive pagination (`MAX_DDB_SCAN_PAGES=10`) and query/path/body bounds locally; run `cdk deploy` when ready to update the live Lambda function code.

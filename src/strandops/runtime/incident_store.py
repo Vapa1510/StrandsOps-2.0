@@ -62,28 +62,79 @@ class IncidentStore:
             ddb = boto3.Session(region_name=self.region).resource("dynamodb", config=cfg)
         self.table = ddb.Table(self.table_name)
 
-    def check_and_record_idempotency(self, idempotency_key: str, incident_id: str, ttl_seconds: int = 300) -> bool:
-        """Return True if this key is new and recorded; False if duplicate within TTL."""
+    def check_and_record_idempotency(
+        self,
+        idempotency_key: str,
+        incident_id: str,
+        ttl_seconds: int = 300,
+        allow_in_progress_takeover: bool = False,
+    ) -> bool:
+        """Return True if this key is new (or an abandoned IN_PROGRESS attempt when takeover is enabled)."""
         now_epoch = int(time.time())
         pk = f"IDEMPOTENCY#{idempotency_key}"
-        try:
-            self.table.put_item(
-                Item={
-                    "incident_id": pk,
-                    "item_type": "DEDUPE",
-                    "linked_incident_id": incident_id,
-                    "created_epoch": now_epoch,
-                    "expires_at": now_epoch + ttl_seconds,
-                    "created_at": _utc_now_iso(),
-                },
-                ConditionExpression="attribute_not_exists(incident_id) OR expires_at < :now",
-                ExpressionAttributeValues={":now": now_epoch},
+        expr_values: Dict[str, Any] = {":now": now_epoch}
+        put_kwargs: Dict[str, Any] = {
+            "Item": {
+                "incident_id": pk,
+                "item_type": "DEDUPE",
+                "linked_incident_id": incident_id,
+                "status": "IN_PROGRESS",
+                "created_epoch": now_epoch,
+                "expires_at": now_epoch + ttl_seconds,
+                "created_at": _utc_now_iso(),
+            },
+        }
+        if allow_in_progress_takeover:
+            expr_values[":in_progress"] = "IN_PROGRESS"
+            put_kwargs["ConditionExpression"] = (
+                "attribute_not_exists(incident_id) OR expires_at < :now OR #st = :in_progress"
             )
+            put_kwargs["ExpressionAttributeNames"] = {"#st": "status"}
+        else:
+            put_kwargs["ConditionExpression"] = "attribute_not_exists(incident_id) OR expires_at < :now"
+        put_kwargs["ExpressionAttributeValues"] = expr_values
+        try:
+            self.table.put_item(**put_kwargs)
             return True
         except ClientError as exc:
             if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
                 return False
             raise
+
+    def mark_idempotency_resolved(self, idempotency_key: str, incident_id: str, ttl_seconds: int = 300) -> None:
+        """Mark idempotency key RESOLVED so subsequent duplicate alarms within TTL are suppressed."""
+        now_epoch = int(time.time())
+        pk = f"IDEMPOTENCY#{idempotency_key}"
+        try:
+            self.table.update_item(
+                Key={"incident_id": pk, "item_type": "DEDUPE"},
+                UpdateExpression="SET #st = :resolved, expires_at = :new_exp, resolved_at = :now",
+                ConditionExpression="attribute_exists(incident_id) AND linked_incident_id = :inc",
+                ExpressionAttributeNames={"#st": "status"},
+                ExpressionAttributeValues={
+                    ":resolved": "RESOLVED",
+                    ":new_exp": now_epoch + ttl_seconds,
+                    ":now": _utc_now_iso(),
+                    ":inc": incident_id,
+                },
+            )
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+                raise
+
+    def release_incomplete_idempotency(self, idempotency_key: str, incident_id: str) -> None:
+        """Release IN_PROGRESS idempotency key when remediation crashes or is terminated before completing."""
+        pk = f"IDEMPOTENCY#{idempotency_key}"
+        try:
+            self.table.delete_item(
+                Key={"incident_id": pk, "item_type": "DEDUPE"},
+                ConditionExpression="linked_incident_id = :inc AND (attribute_not_exists(#st) OR #st <> :resolved)",
+                ExpressionAttributeNames={"#st": "status"},
+                ExpressionAttributeValues={":inc": incident_id, ":resolved": "RESOLVED"},
+            )
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+                raise
 
     def acquire_incident_lock(self, incident_id: str, ttl_seconds: int = 300) -> bool:
         """Acquire global active-incident lock using conditional PutItem."""

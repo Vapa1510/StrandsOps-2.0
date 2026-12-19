@@ -288,7 +288,9 @@ class IncidentWorker:
         incident_id = f"INC-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
         hb_done, hb_thread, lock_lost = self._start_visibility_extender(receipt_handle, incident_id=incident_id)
         lock_acquired = False
+        idempotency_recorded = False
         incident_created = False
+        dedupe_ttl = int(os.getenv("INCIDENT_DEDUPE_TTL_SECONDS", "180"))
 
         try:
             lock_acquired = self.store.acquire_incident_lock(incident_id, ttl_seconds=self.visibility_timeout)
@@ -304,15 +306,24 @@ class IncidentWorker:
                         pass
                 return {"status": "locked_by_active_incident", "incident_id": incident_id}
 
-            is_new = self.store.check_and_record_idempotency(
-                idempotency_key=event["idempotency_key"],
-                incident_id=incident_id,
-                ttl_seconds=int(os.getenv("INCIDENT_DEDUPE_TTL_SECONDS", "180")),
-            )
+            try:
+                is_new = self.store.check_and_record_idempotency(
+                    idempotency_key=event["idempotency_key"],
+                    incident_id=incident_id,
+                    ttl_seconds=dedupe_ttl,
+                    allow_in_progress_takeover=True,
+                )
+            except TypeError:
+                is_new = self.store.check_and_record_idempotency(
+                    idempotency_key=event["idempotency_key"],
+                    incident_id=incident_id,
+                    ttl_seconds=dedupe_ttl,
+                )
             if not is_new:
                 if receipt_handle:
                     self.sqs.delete_message(QueueUrl=self.incidents_queue_url, ReceiptHandle=receipt_handle)
                 return {"status": "deduplicated", "idempotency_key": event["idempotency_key"]}
+            idempotency_recorded = True
 
             ownership_checker = getattr(self.store, "validate_incident_lock_ownership", None)
             safety_policy.set_incident_lock(incident_id, ownership_checker=ownership_checker)
@@ -401,10 +412,13 @@ class IncidentWorker:
                 and sqs_info.get("dlq_count") in (0, None)
             )
 
-            final_ok = lock_still_owned and ver_ok and post_snap_ok
+            interrupted = self.stop_event.is_set()
+            final_ok = lock_still_owned and ver_ok and post_snap_ok and not interrupted
             final_status = "RESOLVED" if final_ok else "ESCALATED"
             mttr_sec = time.monotonic() - started_mono
 
+            if interrupted:
+                ver_reasons.append("Worker shutdown requested (SIGTERM/SIGINT) before incident completion")
             if not lock_still_owned:
                 ver_reasons.append("Incident lock ownership lost during execution")
             if not post_snap_ok:
@@ -446,13 +460,35 @@ class IncidentWorker:
             if post_snap:
                 self.store.write_dashboard_snapshot(post_snap)
 
-            if lock_still_owned and receipt_handle:
+            if final_ok and hasattr(self.store, "mark_idempotency_resolved"):
+                try:
+                    self.store.mark_idempotency_resolved(
+                        event["idempotency_key"], incident_id, ttl_seconds=dedupe_ttl
+                    )
+                except Exception:
+                    pass
+            elif interrupted and idempotency_recorded and hasattr(self.store, "release_incomplete_idempotency"):
+                try:
+                    self.store.release_incomplete_idempotency(event["idempotency_key"], incident_id)
+                except Exception:
+                    pass
+
+            if lock_still_owned and not interrupted and receipt_handle:
                 self.sqs.delete_message(QueueUrl=self.incidents_queue_url, ReceiptHandle=receipt_handle)
 
-            return {"status": final_status, "incident_id": incident_id, "mttr_seconds": round(mttr_sec, 2)}
+            return {
+                "status": "interrupted" if interrupted else final_status,
+                "incident_id": incident_id,
+                "mttr_seconds": round(mttr_sec, 2),
+            }
 
         except Exception as exc:
             err_msg = f"{type(exc).__name__}: {exc}"
+            if idempotency_recorded and hasattr(self.store, "release_incomplete_idempotency"):
+                try:
+                    self.store.release_incomplete_idempotency(event["idempotency_key"], incident_id)
+                except Exception:
+                    pass
             try:
                 self.store.append_event(
                     incident_id,

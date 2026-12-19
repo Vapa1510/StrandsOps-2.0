@@ -107,3 +107,19 @@ Stack: `StrandsOpsV2Stack` (`Project=StrandsOpsV2`, `Environment=HackathonSandbo
   - `.\.venv\Scripts\python.exe -m pytest tests/ -q` → `246 passed` cleanly without manual env overrides (via `tests/conftest.py` test-session isolation from live `.env`).
   - `web` `npx tsc --noEmit` → Exit `0` (`npm run lint` prompts interactively as no `.eslintrc.json` is configured).
   - Produced final [`docs/RELEASE_READINESS_REPORT.md`](RELEASE_READINESS_REPORT.md) and updated `docs/ARCHITECTURE.md`, `README.md`, `DEMO.md`, and `VIDEO.md`.
+
+---
+
+### Medium-Risk Hardening, Live AWS Smoke & Sustained Workload Verification (`2026-12-19T12:20Z–12:48Z`)
+- **Failed GitHub Status Check Root Cause & Fix:**
+  - `Vercel` commit status failed on `1aa39ab` (`dpl_2b3HH9SEUAGkdatT9PaxW4eVhvEB`) because Vercel's GitHub auto-build cloned repo root `.` instead of `web/` (`Couldn't find any 'pages' or 'app' directory`).
+  - Updated Vercel project `strandsops-2-0` (`prj_7Y7X0tN02fsBwnYUq1COKeosuUpy`) `rootDirectory` to `"web"` and added `.github/workflows/ci.yml` (`pytest` + `tsc` + `next build`).
+- **Agent Termination / Crash Lock Recovery & Idempotency Fix:**
+  - Fixed `IncidentStore` (`IN_PROGRESS` vs `RESOLVED` idempotency states, `allow_in_progress_takeover`, `mark_idempotency_resolved`, `release_incomplete_idempotency`) and `IncidentWorker` (`SIGTERM`/exception redelivery recovery without deleting unfinished SQS messages).
+  - Verified with `tests/test_lock_recovery_and_idempotency.py` (`4 passed`, including API `MAX_DDB_SCAN_PAGES=10` and path/body/query bounds).
+- **Live AWS End-to-End Smoke Tests (`RUN_LIVE_AWS_TESTS=1`):**
+  - `.\.venv\Scripts\python.exe -m pytest tests\test_live_aws_smoke.py -v` → **`6 passed in 98.60s`** (live ECS/heartbeat, 5-order SQS→DDB flow, cold+warm `LiveSafetyPolicy` blocks, isolated DDB idempotency, API method/XSS/limit guards, and 45-request burst shedding returning `200`+`503` and recovering to `200`).
+- **Sustained Workload, Repeated Failures & Threshold Calibration (`scripts/validate_workload_and_thresholds.py --yes`):**
+  - `sustained-9b55d0b7`: `65/65` (`100%`) unique `COMPLETED` orders in `90.76s`, measured single-worker throughput `0.72 orders/sec` (projected 4-worker ceiling `2.88/s`), `P50=450.25ms`, `P95=450.26ms`, `P99=450.26ms`; verified `3 x 35s = 70.0s` span exceeds `60s` CloudWatch period.
+  - `repeat-fail-7fca52f0`: `3` malformed payloads retried twice each (`6` `ValueError` attempts in `/strandops/order-worker`, `OrderProcessingErrors=6.0` in CloudWatch), then purged cleanly.
+  - Artifact: `benchmarks/workload-validation-20261219-124530.json`.

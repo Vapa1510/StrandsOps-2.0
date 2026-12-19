@@ -1,0 +1,44 @@
+{
+  "timestamp": "2026-12-19T12:45:30.609838+00:00",
+  "sustained_traffic": {
+    "run_id": "sustained-9b55d0b7",
+    "submitted": 65,
+    "completed_unique": 65,
+    "elapsed_seconds": 90.76,
+    "measured_single_worker_rps": 0.72,
+    "latency_ms": {
+      "p50": 450.25,
+      "p95": 450.26,
+      "p99": 450.26,
+      "mean": 450.25
+    },
+    "sqs_post_drain": {
+      "visible": 0,
+      "not_visible": 1
+    },
+    "threshold_validation": {
+      "max_worker_count": 4,
+      "projected_max_cluster_rps": 2.88,
+      "surge_rate_rps": 4.0,
+      "surge_headroom_ratio": 0.72,
+      "verification_checkpoints": 3,
+      "verification_interval_seconds": 35.0,
+      "total_verification_span_seconds": 70.0,
+      "cloudwatch_period_seconds": 60,
+      "spans_distinct_cloudwatch_periods": true
+    }
+  },
+  "controlled_repeated_failures": {
+    "marker": "repeat-fail-7fca52f0",
+    "sent_malformed_messages": 3,
+    "logged_error_attempts_per_message": {
+      "ff62fe12-b0a4-4307-b628-53928968a234": 2,
+      "f179d9eb-ecc9-4183-84a9-30425dedb899": 2,
+      "2731ede7-3bbb-4259-a8d4-167882e0c606": 2
+    },
+    "total_logged_repeated_failures": 6,
+    "cloudwatch_order_processing_errors_5m": 6.0,
+    "cleaned_test_messages": 0,
+    "purged_in_flight_queue": true
+  }
+}

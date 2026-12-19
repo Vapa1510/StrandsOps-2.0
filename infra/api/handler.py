@@ -33,6 +33,10 @@ _AWS_SECRET_RE = re.compile(r"(?i)(aws_secret_access_key|secret_key|session_toke
 _SCRIPT_TAG_RE = re.compile(r"(?is)<\s*script[^>]*>.*?<\s*/\s*script\s*>")
 _HTML_EVENT_RE = re.compile(r"(?i)\bon\w+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)")
 _INCIDENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,80}$")
+MAX_DDB_SCAN_PAGES = 10
+MAX_PATH_LENGTH = 256
+MAX_QUERY_PARAMS = 8
+MAX_QUERY_VALUE_LENGTH = 128
 
 
 def _utc_now() -> datetime:
@@ -211,11 +215,13 @@ class ReadOnlyDashboardService:
         return out
 
     @staticmethod
-    def _paginate_query(table: Any, **kwargs: Any) -> tuple[int, List[Dict[str, Any]]]:
+    def _paginate_query(table: Any, max_pages: int = MAX_DDB_SCAN_PAGES, **kwargs: Any) -> tuple[int, List[Dict[str, Any]]]:
         total_count = 0
         items: List[Dict[str, Any]] = []
         params = dict(kwargs)
-        while True:
+        pages = 0
+        while pages < max_pages:
+            pages += 1
             resp = table.query(**params)
             if not isinstance(resp, dict):
                 break
@@ -255,7 +261,9 @@ class ReadOnlyDashboardService:
             "FilterExpression": "item_type = :meta",
             "ExpressionAttributeValues": {":meta": "METADATA"},
         }
-        while True:
+        pages = 0
+        while pages < MAX_DDB_SCAN_PAGES:
+            pages += 1
             resp = table.scan(**scan_kwargs)
             if not isinstance(resp, dict):
                 break
@@ -685,7 +693,8 @@ def lambda_handler(
     context: Any = None,
     service: Optional[ReadOnlyDashboardService] = None,
 ) -> Dict[str, Any]:
-    method, path, qs, origin = _extract_route(event or {})
+    raw_event = event or {}
+    method, path, qs, origin = _extract_route(raw_event)
     if method == "OPTIONS":
         return _response(200, {"ok": True}, origin)
     if method != "GET":
@@ -694,6 +703,13 @@ def lambda_handler(
             {"error": "MethodNotAllowed", "message": "This StrandsOps API is strictly read-only (GET only)."},
             origin,
         )
+    if len(path) > MAX_PATH_LENGTH:
+        return _response(400, {"error": "BadRequest", "message": "Request path exceeds maximum length."}, origin)
+    if raw_event.get("body"):
+        return _response(400, {"error": "BadRequest", "message": "GET requests must not include a body."}, origin)
+    if isinstance(qs, dict):
+        if len(qs) > MAX_QUERY_PARAMS or any(len(str(k)) > 64 or len(str(v)) > MAX_QUERY_VALUE_LENGTH for k, v in qs.items()):
+            return _response(400, {"error": "BadRequest", "message": "Query parameters exceed allowed bounds."}, origin)
 
     svc = service or ReadOnlyDashboardService()
     norm_path = "/" + path.strip("/") if path != "/" else "/"

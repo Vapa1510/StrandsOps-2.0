@@ -35,3 +35,8 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+markers = [
+    "live_aws: live AWS smoke tests against deployed StrandsOpsV2Stack (opt-in via RUN_LIVE_AWS_TESTS=1)",
+]
