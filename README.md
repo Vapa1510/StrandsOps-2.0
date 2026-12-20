@@ -8,6 +8,7 @@ Built with the [Strands Agents SDK](https://strandsagents.com), **Amazon Bedrock
 |---|---|
 | **StrandsOps 2.0 Repository** | [github.com/Vapa1510/StrandsOps-2.0](https://github.com/Vapa1510/StrandsOps-2.0) (`main`) |
 | **StrandsOps 2.0 Public Dashboard (Vercel)** | [https://strandsops-2-0.vercel.app](https://strandsops-2-0.vercel.app) (**Live AWS Read-Only** + **Simulation** toggle) |
+| **Demo Video (≤ 3 min)** | [https://youtu.be/JKQ0J_Pmqy0](https://youtu.be/JKQ0J_Pmqy0) |
 | **Deployed Read-Only AWS API (`us-east-1`)** | [https://3yye56mpo1.execute-api.us-east-1.amazonaws.com](https://3yye56mpo1.execute-api.us-east-1.amazonaws.com) (`/health`, `/dashboard`, `/incidents`) |
 | **Previous v1 Simulation Baseline (Separate Repo)** | [`Vapa1510/strandops-sre`](https://github.com/Vapa1510/strandops-sre) · [https://strandops-sre.vercel.app](https://strandops-sre.vercel.app) (in-memory browser simulation only) |
 | **Architecture, Audit & Security Docs** | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/RELEASE_READINESS_REPORT.md`](docs/RELEASE_READINESS_REPORT.md) · [`docs/SECURITY_AND_RELIABILITY.md`](docs/SECURITY_AND_RELIABILITY.md) · [`docs/DEPLOYMENT_LOG.md`](docs/DEPLOYMENT_LOG.md) |
@@ -16,11 +17,14 @@ Built with the [Strands Agents SDK](https://strandsagents.com), **Amazon Bedrock
 
 ## 1. What StrandsOps 2.0 Does
 
-During Indian festive commerce flash sales, checkout backlogs and bad deployments stall real customer orders. StrandsOps 2.0 connects a real AWS order-processing pipeline (`StrandsOpsV2Stack` in `us-east-1`) to an EventBridge-triggered autonomous SRE agent and a strictly read-only public dashboard:
+**Problem & Audience:** During Indian festive commerce flash sales, small and mid-sized e-commerce businesses experience sudden traffic surges and risky code releases without dedicated 24/7 SRE/DevOps teams. Two distinct failures—a capacity traffic surge and a faulty software deployment—both look identical from an SQS queue backlog alarm, yet scaling up a broken release makes customer order failures worse.
+
+StrandsOps 2.0 connects a real AWS festive checkout pipeline (`StrandsOpsV2Stack` in `us-east-1`) to an EventBridge-triggered autonomous SRE agent and a strictly read-only public dashboard:
 
 - **Order Pipeline:** `Order Generator` → **Amazon SQS** (`strandops-festive-orders` + DLQ) → **ECS Fargate** (`festive-order-worker`, no native auto-scaling) → **Amazon DynamoDB** (`strandops-orders`) + **CloudWatch** (`/strandops/order-worker`, `StrandsOps/FestiveOrders`).
 - **Autonomous Loop:** **CloudWatch Alarms** (`strandops-order-backlog`, `strandops-order-errors`) → **EventBridge Rule** (`strandops-backlog-alarm-to-sqs`) → **SQS** (`strandops-incidents`) → **ECS Fargate** (`strandsops-agent-worker`, Strands Agents SDK + Amazon Bedrock + deterministic `LiveSafetyPolicy`) → **DynamoDB** (`strandops-incidents`).
 - **Public Read-Only Surface:** **API Gateway HTTP API** (`3yye56mpo1`) + **AWS Lambda** (`strandops-readonly-api`) → **Vercel Next.js Dashboard** (`https://strandsops-2-0.vercel.app`).
+- **AWS Open Source & Services:** Built with **Strands Agents SDK** (`strands-agents`), **AWS CDK v2** (`aws-cdk-lib` / `constructs`), and **boto3**, orchestrating **Amazon ECS Fargate**, **Amazon SQS + DLQs**, **Amazon DynamoDB**, **Amazon CloudWatch**, **Amazon EventBridge**, **AWS Lambda**, **Amazon API Gateway HTTP API**, **Amazon Bedrock**, **Amazon VPC**, **Amazon ECR**, and **AWS IAM**.
 
 Full Mermaid diagram: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -113,7 +117,7 @@ strandops-sre/
 │   └── tools/                        # 8 Strands @tool primitives (including inspect_deployment_history)
 ├── web/                              # Next.js 14 dashboard (Live AWS | Simulation toggle + Business Impact)
 ├── Dockerfile.agent                  # ECS Fargate container image for autonomous agent worker
-└── tests/                            # 246-test unit & integration suite
+└── tests/                            # 250-test unit/integration suite + 6 opt-in live_aws smoke tests
 ```
 
 ---
@@ -134,3 +138,10 @@ strandops-sre/
 cd web
 npx tsc --noEmit
 ```
+
+---
+
+## 7. Submission Disclosures & Attribution
+
+- **AI Coding Assistance Disclosure:** Google Antigravity was used as an AI coding assistant for scaffolding, refactoring, test generation, and audit verification. All architecture decisions, AWS deployments, live verification checks, and submitted code were reviewed and validated by the team.
+- **Prior Baseline Attribution:** This repository extends our earlier open-source simulator prototype ([`Vapa1510/strandops-sre`](https://github.com/Vapa1510/strandops-sre), tagged `pre-festive-upgrade` at commit `87b1d9c`, `2026-09-20`). All AWS CDK v2 infrastructure (`infra/`), ECS Fargate order workload (`workload/`), DynamoDB/SQS incident worker runtime (`src/strandops/runtime/`), deterministic `LiveSafetyPolicy`, read-only Lambda API, operator chaos/validation scripts (`scripts/`), live AWS smoke tests, and live dashboard integration (`49` new files and `34` upgraded files) were developed during `2026-12-18`–`2026-12-20`.
