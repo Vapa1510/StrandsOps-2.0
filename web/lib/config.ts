@@ -11,10 +11,7 @@ function formatAccountId(raw: string): string {
   return raw.trim() || "IAM Role / STS";
 }
 
-const rawAccount =
-  process.env.NEXT_PUBLIC_AWS_ACCOUNT_ID ||
-  process.env.AWS_ACCOUNT_ID ||
-  "";
+const rawAccount = process.env.NEXT_PUBLIC_AWS_ACCOUNT_ID || "";
 
 export const APP_CONFIG = {
   awsAccountId: formatAccountId(rawAccount),
